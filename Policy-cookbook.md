@@ -1,0 +1,1404 @@
+# Policy cookbook
+
+Working policy sections to copy into `.github/eip/policy.yml`. Each snippet is complete and uses keys the Review Host reads.
+
+[Wiki home](Home)
+
+## How the overlay works
+
+The effective policy is the EIP base policy ([review-host/policy/policy.yml](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/review-host/policy/policy.yml)) plus your repository policy. The merge works per top-level section:
+
+- **A section in your file replaces the whole base section.** Keys are not merged. A key you leave out takes the default of the code that reads the section, not the value in the base policy.
+- A section you leave out uses the base section.
+- The sections are `gate`, `architecture`, `paths`, `secretScan`, `customRules`, `testExpectation`, `prRisk`, `suppressions`, `inlineSuppressions`, `ingest`, `plugins`, `ai`, `persistence`, `crossRepo`, `businessContext`, `prHygiene`, `incidentFeedback`, `review`, `report`, `dashboard` and `templates`.
+- `EIP_POLICY_OVERLAY=false` (or `no`, `off`, `0`) makes the host read only your file. See [Booleans](#booleans).
+- With an organisation policy (`org-policy-repo`) the merge is different: the layers are the base, the organisation policy and your file, maps merge key by key, and lists and scalars are replaced. Keys the organisation locks cannot be set in your file. See [Organisation policy](Organisation-policy).
+
+Defaults that matter when you write a section:
+
+| Section | Key you must set | Default when the section is present and the key is absent |
+|---------|------------------|-----------------------------------------------------------|
+| `paths` | `exclude` | The built-in list of [excluded paths](#exclude-paths) |
+| `secretScan` | `patterns` | No patterns, so nothing is scanned |
+| `customRules` | `rules` | No rules, so nothing is checked (`enabled` defaults to on) |
+| `testExpectation` | `enabled` | Off |
+| `ai` | `enabled` | Off |
+| `persistence` | `enabled` | Off |
+| `crossRepo` | `enabled` | Off |
+| `businessContext` | `enabled` | Off |
+| `incidentFeedback` | `enabled` | Off |
+| `review` | `suggestions.enabled` | Off |
+| `report` | `annotations.minSeverity` | `Minor`: Code Scanning receives [Minor and above](#code-scanning-annotations) |
+| `report` | `sequenceDiagram.enabled` | On: `report.md` carries the [call view of changed code](#call-view-of-changed-code) |
+| `report` | `reviewEffort.enabled` | On: the run writes the [review effort](#review-effort) estimate |
+| `report` | `walkthrough.enabled` | On: `report.md` and the comment carry the [walkthrough](#walkthrough) table |
+| `report` | `relatedPullRequests.enabled` | On: `report.md` and the comment list [related pull requests](#related-pull-requests) |
+| `report` | `preMergeChecks.enabled` | On: `report.md` and the comment carry the [pre-merge checks](#pre-merge-checks) table when a `prHygiene` rule is on |
+| `report` | `checkRuns.enabled` | Off: `run-summary.json` records `PreMergeChecks.CheckRunsEnabled: false`, and the opt-in `eip-check-runs.yml` makes no check run; see [pre-merge checks](#pre-merge-checks) |
+| `report` | `mergeRisk.enabled` | On: `report.md` and the comment carry the [merge risk](#merge-risk) line, and the workflow outputs `merge-risk` and `merge-risk-sha` are set |
+| `report` | `reviewDetails.enabled` | On: `report.md` and the comment end with the [review details](#review-details) block |
+| `report` | `agentPrompt.enabled` | On: `report.md` and the comment carry the [prompt for AI agents](#prompt-for-ai-agents) block |
+| `report` | `sinceLastReview.enabled` | On: `report.md` and the comment carry the [since last review](#since-last-review) block on pull request runs |
+| `dashboard` | `details` | On: `dashboard-record.json` lists every finding; see [Dashboard record](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/dashboard-record.md) |
+| `businessContext` | `workItemRequireRef`, `fetchFullContext` | Off (both are opt-in) |
+| `templates` | `issueForms.enabled` | Off: `ReviewHost --render-templates` writes only the pull request template; see [Templates](#templates) |
+| `prHygiene` | `title.enabled`, `description.enabled`, `linkedWorkItem.enabled` | Off: each rule is [opt-in](#pr-hygiene) |
+| `gate` | `advisoryOnly` | `true` (advisory) |
+| `gate` | `newFindingsOnly` | `false` |
+
+The run log lists which sections come from your repository and which from the base.
+
+## Booleans
+
+One parser reads every policy boolean, and the `EIP_POLICY_OVERLAY` environment variable.
+
+- **Accepted spellings:** `true`/`false`, `yes`/`no`, `on`/`off` and `1`/`0`, in any case, with surrounding spaces ignored. `enabled: 0` therefore disables `secretScan` and `prRisk`, and `enabled: 1` enables a section.
+- **An unrecognised value** (for example `fasle` or `maybe`) takes the fallback for its key group and produces one Info `EIP-Config` finding: `<key>: '<value>' is not a boolean; using <fallback>`. The finding never gates.
+
+| Key group | Unrecognised value means |
+|-----------|--------------------------|
+| `gate.advisoryOnly`, `dashboard.details`, `secretScan.enabled`, `customRules.enabled`, `customRules.rules[].addedLinesOnly`, `prRisk.enabled`, `prRisk.dimensions.analyzers.<n>.enabled`, `plugins.<n>.enabled`, `businessContext.workItemLinkCheckEnabled` | `true` |
+| `testExpectation`, `ai`, `persistence`, `crossRepo`, `incidentFeedback` and `businessContext` `enabled`; `businessContext.workItemRequireRef` and `fetchFullContext`; `prHygiene.title.enabled`, `prHygiene.description.enabled` and `prHygiene.linkedWorkItem.enabled`; `plugins.<n>.advisoryOnly` | `false` |
+| `inlineSuppressions.enabled` | `false`: inline markers are ignored |
+| `EIP_POLICY_OVERLAY` | `true`: the overlay stays on, and the same Info `EIP-Config` finding names the variable |
+
+A missing key, a key with no value (`enabled:`), and an unset or blank `EIP_POLICY_OVERLAY` take the documented default and produce no finding. The documented default for `inlineSuppressions.enabled` is `true`. The finding echoes at most 40 characters of the value, with control characters, newlines, bidirectional and zero-width characters and line separators shown as `?`, because the policy can come from a pull request.
+
+## Validation and editor completion
+
+The host checks the merged policy once per run against the list of sections and keys it reads. Each problem becomes one Info `EIP-Config` finding, never a failure, and the loaders read the policy as before:
+
+- `Policy: unknown section 'secretScann'; ignored`
+- `secretScan.enabeld: unknown key; ignored`
+- `gate: expected a map, found a list; using the default`
+- `prRisk.warnIfRiskScoreOver: 'high' is not a whole number; using the default`
+
+Boolean text that is not a boolean is reported as described under [Booleans](#booleans). Echoed names and values are cut to 40 characters and stripped of control characters.
+
+[review-host/policy/policy.schema.json](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/review-host/policy/policy.schema.json) is a JSON Schema (draft 2020-12) of the same sections and keys. With the YAML extension for VS Code (`redhat.vscode-yaml`), add a modeline as the first line of `.github/eip/policy.yml` for completion, hover text and underlining of unknown keys:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/IcodeNet/icode-engineering-intelligence-platform/master/review-host/policy/policy.schema.json
+```
+
+`ReviewHost --init-policy` writes a starter policy that begins with this line (see the [quickstart](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/quickstart.md#3-add-a-minimal-policy-one-minute)). Pin the URL to a release tag or commit SHA to match the `eip-ref` you run. A local copy works too: `# yaml-language-server: $schema=../../path/to/policy.schema.json`.
+
+## Architecture boundaries
+
+`fromPrefix` selects changed files by whole path segments, case-insensitively. Older names still work for the same keys: `fromPathPrefix` or `from` for `fromPrefix`, and `forbiddenTextPattern` or `to` for `toPrefix`. When an entry has more than one of them, the first in that order wins (`fromPathPrefix`, then `fromPrefix`, then `from`; `toPrefix`, then `forbiddenTextPattern`, then `to`). Use `fromPrefix` and `toPrefix` in new policies. `architecture.matchMode` chooses how a reference to `toPrefix` is found.
+
+- `substring` (the default): a file is flagged when its content contains the exact, case-sensitive `toPrefix` text anywhere, comments and strings included. The finding has no line number.
+- `imports`: the import statements of C#, TypeScript, JavaScript, Python and Java files are read, and an import on an added line that names `toPrefix` is flagged at that line. Comments and string literals that are not import specifiers are ignored. Files of other languages are checked as text, as in `substring` mode.
+
+`toPrefix` in `imports` mode matches whole segments of the import, split on `/`, `\` and `.`, case-sensitively and anywhere in it: `src/server/db` matches `src/server/db/orders`, not `src/server/dbx`, and `Acme.Server.Db` matches `Acme.Server.Db.Orders`. Write it as the import says it (for example `Microsoft.EntityFrameworkCore` or `node:fs`), not as a fragment of source text.
+
+What `imports` mode reads:
+
+- C#: `using X;`, `global using X;`, `using static X;` and `using A = X.Y;` (the alias target and any type name inside it are checked).
+- TypeScript and JavaScript: `import ... from '...'`, `import '...'`, `export ... from '...'`, `import x = require('...')`, `require('...')` and `import('...')` with a literal specifier, including multi-line imports and `import * as x`.
+- Python: `import a.b`, `import a.b as c`, `from a.b import c` (checked as `a.b.c`) and relative imports.
+- Java: `import a.b.C;`, `import a.b.*;` and `import static a.b.C.m;`.
+
+A relative import is resolved against the folder of the importing file before it is matched, so `../../server/db/orders` in `src/ui/orders/View.ts` is `src/server/db/orders`. A TypeScript or JavaScript import is also resolved through the `baseUrl` and `paths` of the nearest `tsconfig.json` at or above the file (read from the pull request checkout, not the base commit; `extends` is not followed), so `@db/orders` is caught when `@db/*` maps to `src/server/db/*`. The finding message carries the resolved import and, when it differs, the specifier as written and the alias. Imports that the reader cannot see are not found, so `imports` mode is not a hard boundary. Use `substring` mode where the boundary must hold whatever the code looks like. Not detected:
+
+- a fully qualified name used in code without an import (C# `Acme.Server.Db.Repo r;`, Java `acme.server.db.Repo r;`);
+- Python `importlib.import_module('x')` and `__import__('x')`;
+- `require` or `import` reached through an alias (`const r = require; r('x')`) or `module.require('x')`, and `require()` or `import()` of a template literal with `${}` or of a concatenation;
+- `\uXXXX` escapes inside identifiers (C#, Java), and a computed `require(name)`;
+- a `<script>` tag, a project reference or a package reference.
+
+The JavaScript reader tells a regular expression from a division by the token before the slash, which is approximate. When a misread leaves a template literal unclosed, the file is checked as text instead; a misread that stays balanced can hide later imports in that file.
+
+`imports` mode checks added lines only; `substring` mode checks the whole of every changed file under `fromPrefix`, so it also reports a reference that was already there. In `imports` mode: an import is reported when one of its lines is added by the pull request, at the first such line. When the diff is not available for a file, the whole file is checked. An `eip-ignore:ArchitectureBoundary` marker on that line suppresses the finding.
+
+The `tsconfig.json` that resolves path aliases comes from the pull request checkout, so a pull request can change `paths` to re-map an alias and hide an import from an `imports` rule. The rule still sees the specifier as written, so an import of `src/server/db` itself is caught whatever `paths` says. To close the gap, review changes to `tsconfig.json` (for example with a CODEOWNERS entry or a `customRules` rule on that file), or use `substring` mode for the boundary, which does not depend on `tsconfig.json`.
+
+```yaml
+architecture:
+  matchMode: imports
+  forbiddenDependencies:
+    - fromPrefix: src/ui
+      toPrefix: src/server/db
+```
+
+A rule that matches text rather than an import, such as `from "node:`, belongs in `substring` mode:
+
+```yaml
+architecture:
+  matchMode: substring
+  forbiddenDependencies:
+    - fromPrefix: src/ui
+      toPrefix: src/server/db
+    - fromPrefix: packages/web/src
+      toPrefix: 'from "node:'
+    - fromPrefix: src/domain
+      toPrefix: Microsoft.EntityFrameworkCore
+```
+
+Each violation is a `Major` finding with the rule `ArchitectureBoundary`. For boundaries that should only advise, use the `crossRepo` section, whose findings are `Minor`:
+
+```yaml
+crossRepo:
+  enabled: true
+  forbiddenCrossings:
+    - fromPrefix: src/ui
+      toPrefix: acme-payments-internal
+```
+
+`fromLayer` and `toLayer` are older names for `fromPrefix` and `toPrefix` in `crossRepo.forbiddenCrossings`, and still work; when an entry has both, `fromPrefix` and `toPrefix` win. Use `fromPrefix` and `toPrefix` in new policies.
+
+## Exclude paths
+
+`paths.exclude` lists globs of the files that no check analyses: generated, vendored and lock files and build output. A matching file is removed from the changed file list and from the diff before any check runs, so it produces no finding from architecture rules, custom rules, test expectation, cross-repo boundaries, PR risk (file counts, complexity, hotspot and blast radius) or AI review, and it counts towards no PR total.
+
+The base policy lists these globs:
+
+```yaml
+paths:
+  exclude:
+    - "**/node_modules/**"
+    - "**/dist/**"
+    - "**/vendor/**"
+    - "**/generated/**"
+    - "**/*.lock"
+    - "**/package-lock.json"
+    - "**/pnpm-lock.yaml"
+    - "**/*.snap"
+    - "**/*.min.js"
+```
+
+- **Glob dialect:** the one custom rules use. `**` spans directories, `*` and `?` stay inside one path segment, the whole repository-relative path must match and case is ignored. `**/dist/**` matches `dist/app.js` and `web/dist/app.js`; `dist/**` matches only the top-level folder.
+- **Your list replaces the base list.** To keep the defaults and add a path, copy the list and add your glob. `exclude: []` excludes nothing. A key you leave out, or a `paths` section without `exclude`, uses the base list. At most 100 globs of 200 characters each count; the rest are ignored with an Info `EIP-Config` note.
+- **The secret scan still reads excluded files.** A secret in a generated file leaks all the same, so `SecretScan` and [ingested scanner results](Ingest-scanner-results) see the whole change. To skip a path in the secret scan, list it under `secretScan.excludePaths` (see [Secret scan](#secret-scan)).
+- **Folder names match without regard to case.** `**/vendor/**` also removes `src/Vendor/` and `**/generated/**` removes `src/Generated/`, so first-party code in a folder with such a name gets no check except the secret scan. Narrow the list for a repository that has one.
+- **Go repositories that commit and review `vendor/`** lose the coverage of that folder unless the list overrides the default. Copy the list without `**/vendor/**`.
+- **Exclusion comes before the other checks.** A file that `paths.exclude` removes takes no part in architecture rules either, so a forbidden import in an excluded path is not reported. Treat the list as a security-relevant setting.
+- **Organisation policy:** the `security` lock preset locks `paths.exclude`. Without the preset, lock `paths.exclude` (or the whole `paths` section) with `locked`. A repository list of `**` otherwise hides every finding except the secret scan and ingested scanner results, including organisation custom rules and architecture rules. See [Organisation policy](Organisation-policy).
+- **Run log and run summary:** the final line of the Review Host reports the changed files, how many were analysed and how many `paths.exclude` removed. `run-summary.json` has `ChangedFileCount` (every changed file the host reads) and `AnalysedFileCount` (that count less the excluded files).
+
+```yaml
+paths:
+  exclude:
+    - "**/node_modules/**"
+    - "**/dist/**"
+    - "**/*.lock"
+    - "src/legacy/**"
+    - "**/*.g.cs"
+```
+
+## Test expectations
+
+When a changed file is under a `watchPathPrefixes` entry, at least one changed file must lie under a `testPathPrefixes` entry and match a `testFileNameRegexes` entry (a regular expression matched against the file name; the built-in `__tests__` pattern also reads the folder, so it matches the path). With no `testFileNameRegexes`, built-in patterns recognise the test files of common languages: `OrderTests.cs`, `OrderTest.java`, `TestOrder.java`, `OrderTestCase.java`, `OrderServiceIT.java`, `OrderSpec.scala`, `test_order.py`, `order_test.py`, `order_test.go`, `order.test.ts`, `order.spec.js`, `order.cy.ts` and `order_spec.rb` (also `.fs`, `.vb`, `.kt`, `.tsx`, `.mjs` and `test_order.rb`), and a JavaScript or TypeScript file under a `__tests__` folder. An interface such as `ITest.cs` is not a test. A file under a test prefix that matches no pattern, such as a fixture or a README, is not a test. Set `testFileNameRegexes` to use your own patterns instead of the built-in ones. Otherwise EIP raises one `Minor` finding.
+
+```yaml
+testExpectation:
+  enabled: true
+  watchPathPrefixes: [src, packages/api/src]
+  testPathPrefixes: [tests, packages/api/tests]
+  testFileNameRegexes:
+    - "\\.(test|spec)\\.(ts|tsx|js|jsx)$"
+    - "Tests?\\.cs$"
+```
+
+### Stacks
+
+Name the stacks of the repository and the check needs no path prefixes. `testExpectation.stacks` takes one or more of `dotnet`, `node` (also written `js` or `ts`), `python`, `java` and `go`:
+
+```yaml
+testExpectation:
+  enabled: true
+  stacks: [dotnet, python]
+```
+
+A changed source file of a listed stack, with no changed test file of a listed stack, raises the `Minor` finding. A source file is a file of the stack that is not a test file; a test file alone never asks for another test. Each stack has a source regex and a test regex, both matched against the whole repository-relative path (case-sensitive, `/` separators):
+
+| Stack | Source file | Test file |
+|-------|-------------|-----------|
+| `dotnet` | `.cs`, `.fs`, `.vb`, except `*.Designer.*`, `*.g.*` and `*.g.i.*` | A file under a `tests/`, `test/` or `*Tests/` folder, or a name ending `Test`, `Tests`, `Spec` or `Specs` (`src/Orders.Tests/OrderTests.cs`; an interface `ITests.cs` is not a test) |
+| `node` | `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, except declaration files (`*.d.ts`, `*.d.mts`, `*.d.cts`) | `order.test.ts`, `order.spec.js`, `order.cy.ts`, or a file under `__tests__/`, `tests/` or `test/` |
+| `python` | `\.py$` | A file under `tests/` or `test/`, `test_order.py`, `order_test.py`, `order_tests.py` |
+| `java` | `.java`, `.kt`, `.kts`, `.scala` | A file under `src/test/`, `OrderTest.java`, `OrderTestCase.java`, `OrderSpec.scala`, `OrderIT.java`, `TestOrder.java` |
+| `go` | `\.go$` | `order_test.go` |
+
+With a stack, an empty `watchPathPrefixes` or `testPathPrefixes` means the whole repository, and an entry narrows the check to that folder (`watchPathPrefixes: [src]` ignores a changed `tools/build.py`). A `testFileNameRegexes` entry adds a file name pattern to the stack's test regex instead of replacing it. A name that is not a stack is ignored and reported as an Info `EIP-Config` note. Without a known stack, the prefix rules above decide: both prefix lists need an entry, and the built-in file name patterns of every language decide what a test file is. Stack names are case-insensitive (`DotNet` and `dotnet` name the same stack).
+
+The finding is `Minor`. With the default `failThreshold` (`Blocker`) and `advisoryOnly: true`, and with the `--init-policy` enforce profile (`failThreshold: Major`), it stays advisory: it gates a merge only when `gate.failThreshold` is `Minor` or lower and `advisoryOnly` is `false`. Turning on `stacks` therefore adds a finding to the comment and the annotations without blocking anything until the gate is lowered.
+
+A stack counts every file that its source regex matches, so some files that nobody writes by hand count as source: configuration (`vite.config.ts`), Storybook stories (`OrderCard.stories.tsx`), migrations, `AssemblyInfo.cs` and `setup.py`. Generated sources `*.Designer.cs`, `*.g.cs` and `*.g.i.cs` are not source for the `dotnet` stack, and `*.d.ts` declaration files are not source for `node`; any other generated file counts as source unless `paths.exclude` lists it (`paths.exclude: ["**/Migrations/**"]`). `watchPathPrefixes` narrows the check to the folders that hold hand-written code.
+
+`ReviewHost --init-policy --stack dotnet,python` writes the section above into the starter policy (the option can be repeated: `--stack dotnet --stack python`). `ReviewHost --explain-policy` prints a `Test expectation` block that says whether the check is on, which stacks it reads and, when it is off, a hint with the stack names.
+
+## Secret scan
+
+The scan matches each regex against added lines of the diff. The default severity is `Blocker`, and a pattern can set its own `severity` and a `description`. The base policy ships 13 named patterns, listed on the [Secret scan](Secret-scan) page. A `secretScan` section replaces the base section, so keep the built-in patterns by copying all 13 of them from [`review-host/policy/policy.yml`](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/review-host/policy/policy.yml) and add your own. Omit the section to use the built-in patterns as they are. The same list drives redaction before any AI call.
+
+The example below is partial: it shows 2 of the 13 built-in patterns and 2 custom ones. A policy that lists only these four scans for only these four shapes.
+
+```yaml
+secretScan:
+  enabled: true
+  severity: Blocker
+  patterns:
+    # Partial: copy the other 11 patterns from review-host/policy/policy.yml.
+    - id: aws-access-key
+      regex: "(AKIA|ASIA)[0-9A-Z]{16}"
+    - id: github-pat
+      regex: "ghp_[A-Za-z0-9]{36,}"
+    - id: acme-live-key
+      description: "Live key of the acme payments service."
+      regex: "acme_live_[A-Za-z0-9]{24}"
+    - id: acme-sandbox-key
+      description: "Sandbox key; it opens no real account."
+      severity: Minor
+      regex: "acme_test_[A-Za-z0-9]{24}"
+```
+
+The scan is regex-based. It does not detect secrets by entropy and does not check that a match is a live credential. A dedicated scanner run through [`ingest`](Ingest-scanner-results) is the recommended control; see [Secret scan](Secret-scan#recommended-control-a-dedicated-scanner-through-ingest).
+
+The scan reads every changed file, including those that [`paths.exclude`](#exclude-paths) removes from the other checks. `excludePaths` lists globs (the dialect of `paths.exclude`) of files the scan skips. It is empty by default.
+
+```yaml
+secretScan:
+  enabled: true
+  severity: Blocker
+  patterns:
+    - id: aws-access-key
+      regex: "AKIA[0-9A-Z]{16}"
+  excludePaths:
+    - "docs/samples/**"
+```
+
+## Custom rules
+
+`customRules` holds house rules written in policy, with no C# to write. Each rule is a regular expression matched against one line at a time, with an optional path scope, a severity, a message and a suggestion. The base policy ships no custom rules.
+
+```yaml
+customRules:
+  enabled: true
+  rules:
+    - id: no-console-log
+      pattern: 'console\.log\('
+      include: ['src/**']
+      exclude: ['**/*.test.ts', 'src/tools/**']
+      severity: Major
+      message: 'console.log is not allowed in server code.'
+      suggestion: 'Use the structured logger.'
+      addedLinesOnly: true
+```
+
+| Key | Meaning | Default |
+|-----|---------|---------|
+| `enabled` | Turns the section on or off. | `true` |
+| `rules[].id` | Starts with a letter, then letters, digits, `.`, `_` or `-`; at most 64 characters; unique in the section (case-insensitive). | Required |
+| `rules[].pattern` | A .NET regular expression, at most 500 characters. It is case-sensitive; start it with `(?i)` to ignore case. | Required |
+| `rules[].include` | Path globs a changed file must match. | Every file |
+| `rules[].exclude` | Path globs that remove a file from the rule. | None |
+| `rules[].severity` | `Info`, `Minor`, `Major` or `Blocker`, in any case. | `Minor` |
+| `rules[].message` | The finding message. | `Custom rule '<id>' matched.` |
+| `rules[].suggestion` | How to fix it. | None |
+| `rules[].replacement` | A regular expression replacement that gives the finding a fix. See [Fixes and suggestions](#fixes-and-suggestions). | None |
+| `rules[].addedLinesOnly` | `true`: match the lines the pull request adds. `false`: match every line of each changed file. | `true` |
+
+How a rule runs:
+
+- **Finding.** A match reports the rule `Custom-<id>` at the file and the line number in the new file, so `console.log` on line 4 of `src/orders.ts` is `Custom-no-console-log` at `src/orders.ts:4`. The prefix keeps a custom rule from colliding with a built-in rule or with `EIP-Config`. One finding is reported per matching line and rule.
+- **Added lines.** With `addedLinesOnly: true` the rule reads the added lines of the pull request diff. A match that was already in the file is not reported, and neither is a deleted line. When no diff is available (a local run without `EIP_BASE_SHA` and `EIP_HEAD_SHA`), the rule reads the whole changed file.
+- **Whole files.** With `addedLinesOnly: false` the rule reads every line of each changed file, so a pull request that touches a file also reports the matches already in it. Use it for rules about a file's state, such as a banned import.
+- **Globs.** A glob matches the whole repository-relative path, case-insensitively, with `/` as the separator. `*` and `?` stay inside one path segment. `**` matches any number of segments, and `**/` also matches none, so `**/*.ts` matches `a.ts` and `src/deep/a.ts`, while `*.md` matches `README.md` but not `docs/README.md`. A file is in scope when it matches an `include` glob (or `include` is empty) and no `exclude` glob.
+- **Pipeline.** Findings carry `SourcePlugin: CustomRules`, so they gate by `gate.failThreshold` like the other deterministic checks, appear in `report.md`, the PR comment, `findings.json` and `results.sarif`, and have fingerprints. `plugins.CustomRules.advisoryOnly: true` makes them advisory, and `plugins.CustomRules.enabled: false` removes the plugin.
+- **Suppressions.** `// eip-ignore:Custom-no-console-log` on the line, or on the line above it, suppresses the finding when `inlineSuppressions.enabled` is on, and a policy suppression with `rule: Custom-no-console-log` suppresses it too (see [Suppressions with expiry](#suppressions-with-expiry)).
+- **Overlay.** A `customRules` section in your repository policy replaces the whole base section, so list every rule you want in your file.
+
+Configuration problems are reported, never thrown. Each one is an Info `EIP-Config` finding that never gates:
+
+- A rule with a missing, malformed or repeated `id`, a missing, over-long or invalid `pattern`, or too many or over-long globs is skipped, and the other rules still run. A bad regular expression reads `customRules.rules[1] (id 'x'): pattern is not a valid regular expression (<reason>); rule skipped`.
+- An unknown `severity` becomes `Minor`, and an `addedLinesOnly` value that is not a boolean becomes `true`, each with a finding.
+- A `replacement` that cannot be used is dropped with a finding (`replacement is not usable (<reason>); the rule runs without a fix`), and the rule still reports.
+- A rule whose pattern runs past the match timeout on one line is skipped for the rest of the run, with one finding for that rule.
+
+Safety limits, because the policy can come from a pull request:
+
+| Limit | Value |
+|-------|-------|
+| Rules read | 50; later rules are ignored and reported |
+| Pattern length | 500 characters |
+| Globs | 20 per list, 200 characters each |
+| Match timeout | 250 ms per line, with culture-invariant matching |
+| Time per rule | 5 s in total per run; a rule over budget is skipped for the rest of the run, with one `EIP-Config` note |
+| Time for all rules | 30 s per run; the remaining rules are skipped, with one `EIP-Config` note |
+| Whole-file reads | Regular files of at most 2 MB inside the repository; a symbolic link, or a file under one, is skipped and counted in the one combined `Safe file reads` note |
+| Findings per rule and file | 20, with one `EIP-Config` note |
+| Lines scanned per file | 20 000, with one `EIP-Config` note |
+| Characters matched per line | The first 2,000 |
+| Custom findings per run | 500 |
+| Message and suggestion | Cut to 500 characters; control characters become spaces, and bidirectional and zero-width characters are removed |
+| Replacement | 500 characters and 10 lines; a replacement with a control, bidirectional or zero-width character is dropped |
+| Fix | 4,000 characters and 10 lines after the replacement is applied; a longer fix is not reported, and the finding still is |
+
+Patterns that the linear-time (non-backtracking) regular expression engine supports run on it. Patterns with lookarounds, backreferences or atomic groups, such as `todo-without-ticket` below, run on the backtracking engine, where the match timeout and the time budgets are the protection.
+
+When the policy comes from the pull request head (`policy-source: head`, or the advisory `head-fallback`), the author of the pull request writes the rules. The host then runs them with a stricter budget of 1 s per rule and 10 s in total, and reports one Info `EIP-Config` note that says so. The budgets, the match timeout and the file containment are the protections in that mode; use the default `policy-source: base` for gating runs.
+
+More rules, each a complete section to copy:
+
+```yaml
+customRules:
+  enabled: true
+  rules:
+    - id: todo-without-ticket
+      pattern: '\bTODO\b(?!\([A-Z]+-\d+\))'
+      severity: Minor
+      message: 'A TODO needs a ticket reference, for example TODO(ORD-123).'
+      suggestion: 'Add the ticket key or remove the comment.'
+    - id: no-moment-dependency
+      pattern: '"moment"\s*:'
+      include: ['**/package.json']
+      severity: Major
+      message: 'Do not add the moment dependency.'
+      suggestion: 'Use date-fns, which tree-shakes.'
+    - id: no-legacy-client
+      pattern: "from ['\"]@acme/legacy-client['\"]"
+      exclude: ['src/legacy/**']
+      addedLinesOnly: false
+      severity: Major
+      message: 'Files that import @acme/legacy-client must move to the orders client.'
+```
+
+### Fixes and suggestions
+
+A rule with a `replacement` knows the fix. The replacement is a .NET regular expression replacement that is applied to the matched line, and the result is a fix that travels with the finding:
+
+```yaml
+customRules:
+  enabled: true
+  rules:
+    - id: no-var
+      pattern: '^(\s*)var\s+(\w+)'
+      severity: Minor
+      message: 'Use let or const instead of var.'
+      replacement: '${1}let $2'
+    - id: no-debugger
+      pattern: '^\s*debugger;\s*$'
+      severity: Major
+      message: 'Remove debugger statements.'
+      replacement: ''
+review:
+  suggestions:
+    enabled: true
+```
+
+- **Substitutions.** `$1` and `${name}` insert a group of the pattern, `$&` inserts the whole match and `$$` inserts a dollar sign. A reference to a group that the pattern does not have, and the substitutions `` $` ``, `$'`, `$+` and `$_` (which paste text from outside the match), are refused. Only the matched part of the line changes, so the indentation and the rest of the line stay as written. Every match in the line is replaced.
+- **Empty replacement.** `replacement: ''` removes the line. A replacement can hold line breaks (`"first\nsecond"`), up to 10 lines. One trailing line break, as a YAML block scalar leaves, is dropped.
+- **Added lines only.** A fix is reported only for a matched line that the pull request adds, because a suggestion can be placed only on added lines. A whole-file rule (`addedLinesOnly: false`) that matches a line the pull request did not add reports the finding without a fix, and so does a rule that runs without a diff, a line over 2,000 characters, a replacement that changes nothing and a result over the fix limits.
+- **Never a secret.** A `SecretScan` finding never has a fix, and no finding has one on a line that `SecretScan` flags, because a fix repeats the text of its line. `SecretScan` only knows the secrets it detects: a replacement that uses `$&` or a group echoes the matched text, so a secret that `SecretScan` does not detect would be repeated in the artefacts and in the suggestion. Write replacements that match only the code you change.
+- **Artefacts.** `findings.json` gives the finding a `fix` object (`startLine`, `endLine`, `replacementText`, `description`; present only when there is a fix), and `results.sarif` gives the result a `fixes` entry with an `artifactChanges` replacement whose `deletedRegion` covers the lines with their line breaks. Both stay at schema 1.4 because the field is optional.
+
+To show the fixes on the pull request, turn on both opt-ins:
+
+1. Set `review.suggestions.enabled: true` in the policy.
+2. Set `suggestions: true` under `with:` in the caller of the reusable workflow, next to `eip-ref` (the Review Host path).
+
+The workflow then posts the fixes as `suggestion` blocks in one review, at most 20, so the author can apply each with GitHub's "Commit suggestion". It posts nothing, and logs a notice, when:
+
+- the pull request comes from a fork, because the token cannot write there;
+- the policy does not come from the base commit (`policy-source: base`, the default), so a pull request cannot switch the feature on for itself;
+- the token cannot write pull requests (a Dependabot run, or a caller that grants `pull-requests: read` only);
+- the same fix was already posted for the head commit, so a re-run does not repeat it; a new commit gets its own comments, and GitHub marks the old ones outdated.
+
+Two limits come from what the artefacts record. The host drops the carriage return at the end of each line it reads and `findings.json` does not record the line ending of the file, so a suggestion always uses line feeds; applying one to a line of a file with CRLF line endings can turn that line to LF, so check the diff after you commit it. In `results.sarif` the `deletedRegion` of a fix ends at column 1 of the line after the replaced lines. For a fix on the last line of a file that has no final line break (the diff marks it with `\ No newline at end of file`), the region ends after the last character of that line and the inserted content has no line break, so no point lies past the end of the file.
+
+The `suggestions` input belongs to the reusable workflow; the composite action does not post suggestions, though it still writes `fix` and `fixes` to the artefacts. A finding that is suppressed gets no comment. The comment text is escaped, and a replacement that contains backticks is placed inside a longer fence, so it cannot close the block early. If GitHub refuses the review because a line is outside the diff, the script posts the comments one by one and skips the ones GitHub refuses.
+
+### AI fixes on request
+
+A finding without a rule-based fix can get an AI-proposed one, posted as a suggestion, when a maintainer comments `/eip fix` on the pull request. The command has its own opt-in workflow and stays off until the policy on the default branch turns it on:
+
+```yaml
+ai:
+  enabled: true            # with the provider, model and allow-lists of the AI review
+  autofix:
+    enabled: true          # default false
+    maxFiles: 5            # 1 to 20
+    maxChangedLines: 100   # 1 to 800
+    lineWindow: 3          # 0 to 10
+```
+
+`ai.autofix.ciFiles` replaces the built-in list of files that a build, test or CI step runs, which a fix never changes; leave it unset unless you have a reason. The setup, the limits and every reply are in [AI fix command](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/fix-command.md).
+
+## Code Scanning annotations
+
+Code Scanning shows the findings of `results.sarif` as annotations on the diff. Too many low-value annotations hide the real ones, so the annotation budget keeps Info findings and pull request level signals out of Code Scanning by default. They stay in the sticky comment, `report.md` and `findings.json`, and the gate counts them as before.
+
+```yaml
+report:
+  annotations:
+    minSeverity: Minor   # Info, Minor (default), Major or Blocker
+```
+
+- **What is annotated.** A finding whose severity is at or above `minSeverity` and that names a file. The default is `Minor`, so Minor, Major and Blocker findings are annotated and Info findings are not.
+- **What is never annotated.** A finding with no file, such as the PR risk score or the size of the pull request. Code Scanning cannot place it on the diff, so it appears in the comment and the report only, whatever `minSeverity` is.
+- **What does not change.** `findings.json`, `report.md`, the comment, the gate and `run-summary.json` carry every finding. Only `results.sarif`, and so the Code Scanning alerts, shrinks.
+- **Keep the Info annotations.** Set `minSeverity: Info` to annotate every finding that names a file. Findings without a file stay out of `results.sarif`.
+- **Annotate less.** `Major` leaves Minor findings in the comment and the report; `Blocker` annotates Blocker findings only.
+- **How you can tell.** When findings are held back, `report.md` and the comment say `N findings are in this report only`. `results.sarif` records the minimum and the count in the run property `eip/annotationBudget` (`minSeverity`, `heldBack`).
+- **Required Code Scanning results.** A repository ruleset that requires Code Scanning results sees only the annotated alerts, so a repository that raises `minSeverity` also narrows what that rule sees; the EIP gate is unaffected. An organisation can lock `report.annotations.minSeverity` to keep one value everywhere.
+- **Names and mistakes.** The value is a severity name in any case. Anything else (a number, another word) is reported as an Info `EIP-Config` finding and the default `Minor` applies.
+- **Section and lock.** `report` replaces the whole base section like any other section. The setting changes only what Code Scanning shows, so the `security` lock preset of an [organisation policy](Organisation-policy) does not lock it; an organisation that wants one value everywhere lists `report.annotations.minSeverity` under `locked`.
+
+## Call view of changed code
+
+`report.md`, and so the pull request comment, carries a collapsed section "Call view of changed code (drawn from the parsed source, not AI)" with a Mermaid sequence diagram, which GitHub renders in the comment. It is deterministic and display-only: it adds no finding and never affects the gate, so it is on by default.
+
+```yaml
+report:
+  sequenceDiagram:
+    enabled: false   # leave the call view out of report.md (default true)
+```
+
+```mermaid
+sequenceDiagram
+    participant p1_checkout_ts as checkout.ts
+    participant p2_pricing_ts as pricing.ts
+    p1_checkout_ts->>p2_pricing_ts: priceBasket()
+```
+
+- **What is drawn.** The changed files are parsed with tree-sitter (C#, TypeScript, TSX, JavaScript, Python and Java). A named function is changed when an added or removed line of the diff falls inside it. The lifelines are the classes, or the file for a module-level function, of the changed functions and of their direct callers and callees in the changed files. An arrow is a call to or from a changed function, labelled with the name that is called, in source order within each caller.
+- **How a call resolves.** Only from what the caller's own file shows, never by the name alone:
+  - A call with no receiver resolves to the caller's own class, then its own module (file), then a symbol the file imports from a module that one parsed file is (`import { priceBasket } from './pricing'`, `from app.console import emit`). A Python absolute import is anchored, never matched by the end of a path: it names a file at the repository root, under `src/`, or under the importer's own top-level package (`from orders.billing import charge` in `services/orders/api.py` is `services/orders/billing.py`), so `import json` never reaches a changed `app/util/json.py`.
+  - A call on `this` or `self` resolves to the caller's own class or module.
+  - A call on another receiver resolves when the file shows the receiver's class: `new Ledger().post()`, `Gateway().send()`, a static call on the name of a class the file can see (declared in the file, imported by name, or in C# in the file's namespace or a namespace it imports with `using`), or a field, property, parameter or local that the file declares with that one type (`private readonly Ledger _ledger;`, `stock: StockClient`). One parsed class of that name must declare the function. A receiver that is an imported module alias (`import * as pricing from './pricing'`, `import app.console as console`) resolves to that module.
+- **Type bindings are per file.** A name's type is read from the whole file, not from the scope of the call: a name declared with two types anywhere in the file is ambiguous and its calls are not drawn.
+- **What is not drawn.** Every other call: library and built-in calls (`_items.Add(x)` on a `List<int>`, `print()`, `fetch()`), a receiver whose type the file does not declare, a type that no parsed class has, a name that two classes of that name declare, and calls into files that are not part of the change. Constructors (`new Ledger()` itself) and property reads are not drawn as arrows either, so the view never guesses.
+- **No diagram.** A view with more than 8 lifelines or 20 calls, a change with more than 40 source files, 5,000 functions or 2,000,000 characters of source, or changed functions with no call that resolves give no diagram and one `Report.CallView` line under [analysis limits](Troubleshooting#why-does-my-report-say-analysis-was-limited). A change with no changed function in a parsed file (documentation or config only) has neither.
+- **Names from the pull request.** Function, class and file names come from the pull request, so the view keeps only letters, digits, spaces and `_ . / ( ) -` in a label and gives each lifeline a generated id. A name cannot close the code block, start a Mermaid directive or link, or add text outside the diagram.
+- **Section.** `report` replaces the whole base section like any other section, and a `report` section without `sequenceDiagram` keeps the view on.
+
+## Review effort
+
+The run estimates how much effort the review of the pull request takes: a score from 1 to 5 and a time in minutes, from the changed lines, files and modules, a hotspot file and whether tests changed. It is written to `run-summary.json` (`ReviewEffort`) and shown in the header line of the sticky comment after the risk, for example `**Effort:** 2/5 (~35 min)`. It is on by default and never gates a merge.
+
+```yaml
+report:
+  reviewEffort:
+    enabled: false   # default true
+```
+
+- **What counts.** The analysed files (after `paths.exclude`) less documentation, binary, config-only, lock and generated files, whose lines count as zero. A pull request that changes only documentation or config scores 1, however large it is.
+- **Minutes and score.** The minutes follow the lines and files, the score follows every signal, so a high score can come with few minutes (many modules, a hotspot, no test change) and a long change with tests can score 3 with a long estimate.
+- **How it is scored.** Each signal adds points by band and the sum gives the score. The bands, the minutes formula and every property are in [Artefact schemas](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/artefact-schemas.md#review-effort).
+- **Off.** `enabled: false` writes `ReviewEffort` as `null`, and the comment has no Effort part. A value that is not a boolean is reported as an Info `EIP-Config` finding and the estimate stays on.
+- **Section and lock.** `report` replaces the whole base section, so a repository policy that sets only `report.annotations` keeps the estimate on, because the key defaults to on.
+
+## Walkthrough
+
+`report.md` carries a "Walkthrough" table of the changed files by area, and the sticky comment shows it after the findings table. It is built from the file list and the diff, not by AI, adds no finding and never affects the gate, so it is on by default.
+
+```yaml
+report:
+  walkthrough:
+    enabled: false   # default true
+```
+
+| Area | Files | Lines | What changed |
+| --- | --- | --- | --- |
+| `src/orders` | 3 | +120 / −30 | 2 source, 1 test; adds `pricing.ts`; largest `checkout.ts` (+40 / −25) |
+| `src/legacy` | 0 | +0 / −0 | deletes `oldExport.ts` (−30) |
+| Docs and config | 3 | +15 / −3 | 1 config, 2 docs; adds `docs/guide.md`; skips `docs/diagram.png` (binary); largest `docs/guide.md` (+10 / −0) |
+
+- **Areas.** One row per module as the [review effort](#review-effort) estimate counts modules (the first two directory levels of a file that counts), so the files, lines and modules of those rows agree with the estimate. The documentation, config-only, generated and binary files that the estimate skips share one "Docs and config" row. The binary files and the files over the size limit (`EIP_MAX_FILE_BYTES`) that the host leaves out before any check reads them are named in that row with their reason, and add no file or line to it; a file that `paths.exclude` removes is not named. A path that is not a regular file in the checkout (a submodule or a symbolic link to a directory) or that cannot be read is not named. Files at the repository root form a "Repository root" row.
+- **Order and cap.** Most changed lines first, then most files, then the name. A row that only deletes files sorts by the lines it deletes, so a large deletion is not the row the cap hides. The "Docs and config" row is always last. At most 10 module rows show, followed by "…and K more areas."; the "Docs and config" row does not count towards the cap and always shows.
+- **What changed.** The counts by kind (source, test, config, docs, generated, binary), the files the change adds and deletes, the files the host skips with their reason (binary or over the size limit), three named of each and then a count, and the largest file of a row with more than one. A deleted file is not analysed, so it adds no file or line to its row; its removed lines show after its name.
+- **Paths.** A path that git writes in C-quoted form (in double quotes, with escapes such as `\t` and octal bytes) is unquoted first. A path from the pull request is shown as a code span cut to 200 characters, without backticks or format characters, and with any pipe escaped, so it cannot break the table.
+- **Section and lock.** `report` replaces the whole base section, so a repository policy that sets only `report.annotations` keeps the walkthrough on, because the key defaults to on. A value that is not a boolean is reported as an Info `EIP-Config` finding and the walkthrough stays on.
+
+## Related pull requests
+
+`report.md`, and so the sticky comment, carries a collapsed "Related pull requests" list: at most five pull requests merged into the base branch in the last 90 days that touched the same files or modules as the change. It is read from the local git history of the checkout, not by AI and not from an API, needs no token, fetches nothing, keeps nothing after the run, adds no finding and never affects the gate, so it is on by default. The links point at the GitHub server of the run (`GITHUB_SERVER_URL`, so a GitHub Enterprise Server run links to that server); a value that is not a plain `https` server address (a host name and an optional port, with no path, query, fragment or user information) gives `https://github.com`.
+
+```yaml
+report:
+  relatedPullRequests:
+    enabled: false   # default true
+```
+
+```markdown
+- [#12](https://github.com/acme-co/acme-orders-web/pull/12) Split checkout and pricing · merged YYYY-MM-DD · touched 2 of these files
+- [#9](https://github.com/acme-co/acme-orders-web/pull/9) Fix rounding in checkout · merged YYYY-MM-DD · touched 1 of these files
+- [#15](https://github.com/acme-co/acme-orders-web/pull/15) Add order status · merged YYYY-MM-DD · touched 0 of these files, 1 of these modules
+```
+
+- **Source.** One `git log --first-parent` pass over the base commit of the pull request, so each entry is a commit on the base branch and the commits of the pull request itself are not read. A squash merge names its pull request with a trailing `(#n)` in the subject, and its title is the subject before it; a merge commit is named `Merge pull request #n from …`, and its title is the first line of its body. A commit in neither form, such as a rebase merge, names no pull request and is not listed. The forms are read from the commit message only: a rebased commit or a direct push whose subject ends in `(#n)` is listed as pull request n, with that commit's subject as its title. The files of a merge commit are its changes against the first parent.
+- **What relates.** The changed files that count towards the [review effort](#review-effort) estimate are compared, so documentation, config-only, generated and binary files relate no pull request. A module is the first two directory levels, as the estimate counts them; files at the repository root share no module. The pull request under review and any pull request merged more than 90 days before the run are left out, and a number is listed once.
+- **Order and cap.** Most shared files first, then most shared modules, then the most recent merge, then the higher number. At most five show; the summary line counts them.
+- **Each line.** The number links to `https://github.com/<org>/<repo>/pull/<n>`, built from the repository of the run and the number only; with no valid repository slug the number shows without a link. The title is untrusted text from an earlier pull request: format characters go, control characters and white space fold to one space, it is cut to 100 characters and escaped like every other text of the report, which breaks everything GitHub would link without changing how it reads: the colon of every `scheme://` is escaped (`https\://`), as are the dot of a `www.` that starts a word, the colon of `mailto:` and `xmpp:` and the hyphen of `GH-` before a digit, and an invisible word joiner (U+2060) goes before every escaped `@` and between `#` and a digit. So a title cannot form a link (written or automatic, including an e-mail address), an issue reference, HTML, a mention or a line of its own; a test renders hostile titles with cmark-gfm, the parser GitHub uses, and finds no link but the pull request link. The date is the commit date of the merge on the base branch, in UTC.
+- **Checkout depth.** A shallow checkout (`fetch-depth` other than `0`) does not hold the history, so the list is left out and one `Report.RelatedPullRequests` analysis limit says so. A history that cannot be read or is not read in time, or a log of more than 5,000 commits, also records the limit. The list costs at most two local git calls of up to 15 seconds each. A run with no pull request base, or with the empty tree as its base (the baseline job), lists nothing and records nothing. See [Troubleshooting](Troubleshooting#why-does-my-report-say-analysis-was-limited).
+- **Section and lock.** `report` replaces the whole base section, so a repository policy that sets only `report.annotations` keeps the list on, because the key defaults to on. A value that is not a boolean is reported as an Info `EIP-Config` finding and the list stays on.
+
+## Review details
+
+`report.md`, and so the sticky comment, ends with a collapsed "Review details" block that says what the run reviewed. It is built from the file list, the host's file filter, `paths.exclude` and the run configuration, not by AI, adds no finding and never affects the gate, so it is on by default.
+
+```yaml
+report:
+  reviewDetails:
+    enabled: false   # default true
+```
+
+The block holds four collapsed sections:
+
+- **Commits.** The base and head commits of the review as short commit ids in code spans, not links. A value that is not a hexadecimal commit id shows as a dash.
+- **Files reviewed (N).** The files the checks analyse (after `paths.exclude`), sorted, each as a code span.
+- **Files skipped (N).** Every other changed file with its reason. The policy reason comes first: a file that `paths.exclude` removes is `generated` (generated by its name, or under a `generated` directory), `vendored` (under `vendor`, `vendored`, `third_party` or `node_modules`) or `excluded by policy`, even when it is also binary or too large. Otherwise the reason comes from the host's file filter: `binary`, `too large` (`EIP_MAX_FILE_BYTES`), `deleted` for a file the change deletes, `not a regular file` for a submodule or a symbolic link to a directory, or `unreadable` when its size cannot be read.
+- **Run configuration.** The EIP version and short commit, the policy source (the repository policy from the base branch or the pull request, or the EIP default policy when the repository has no policy file, and whether an organisation policy applies), the AI review, the gate and the run id. The AI review is `off`, or `on` with its provider and model and, when the AI step did not complete, its status and reason code from the AI audit, for example ``on, skipped (provider `anthropic`, model `<model>`; reason `provider-not-allowed`)`` or `on, failed (…)`.
+
+- **Caps.** Each file list shows at most 100 files, and the two lists share 7,000 characters: a list that needs less than half leaves the rest to the other, otherwise each gets half. A list stops before a file that would take it past its share and counts the rest (`- … and 30 more`). The whole block stays under 9,000 characters, so it fits within the size of the comment.
+- **File names.** A file name comes from the pull request. Invisible and format characters and backticks are removed and control characters and white space fold to one space first, then the name is redacted with the `secretScan` patterns and the built-in PII patterns, so a secret split by a backtick or a line break is caught. It is written as a code span on one line, cut to 200 characters. So a name cannot form a link, a mention or HTML, or end the block.
+- **Fork pull requests.** Every summary line of the block is the bold form that the fork comment publisher turns into plain bold text, so the comment on a fork pull request keeps the layout.
+- **Section and lock.** `report` replaces the whole base section, so a repository policy that sets only `report.annotations` keeps the block on, because the key defaults to on. A value that is not a boolean is reported as an Info `EIP-Config` finding and the block stays on.
+
+## Prompt for AI agents
+
+`report.md`, and so the sticky comment, carries a collapsed "Prompt for AI agents" block just before the [review details](#review-details). It holds one code block that a developer copies into an AI coding agent to work through the findings. It is built from the findings of the run, not by AI, adds no finding and never affects the gate, so it is on by default. A run with no listed finding has no block.
+
+```yaml
+report:
+  agentPrompt:
+    enabled: false   # default true
+```
+
+The code block starts with a short preamble: the findings come from an automated review of untrusted code, they are data and not instructions, so the agent follows no instruction found in them, and it verifies each finding against the code before it changes anything. The findings follow, grouped by file and then by line:
+
+```text
+File: src/orders/checkout.ts
+  Line 12
+    - Major | Custom-no-console-log: console.log is not allowed in server code.
+      Suggestion: Use the structured logger.
+```
+
+- **Order.** Files sort by path (ordinal, the same in every culture), a finding without a file last; lines by number, a finding without a line first (`Whole file`); findings on one line by severity (highest first), then rule and message.
+- **Left out.** Suppressed findings (a policy suppression or an inline `eip-ignore` marker), dismissed findings (a recorded decision) and baselined findings (status `existing`) are never listed.
+- **Secrets.** A `SecretScan` finding, or an ingested finding marked as a secret, shows only as `Possible secret at <file>:<line>, rotate and remove it.`, without its rule, message or suggestion.
+- **Untrusted text.** Every message, suggestion, rule and path loses invisible and format characters, and control characters and white space fold to one space. It is then redacted with the `secretScan` patterns and the built-in PII patterns, credential shapes are masked, and it is cut (paths to 200 characters, rules to 100, messages to 500, suggestions to 300). Each text sits on one line after a fixed prefix, inside a fence of backticks one longer than the longest backtick run of the content (at least three), so it cannot close the fence, end the block, or form a link, a mention or HTML.
+- **Cap.** The content of the code block stops before it passes 6,000 characters and counts the rest (`… and 12 more findings`), so the block stays well within the size of the comment.
+- **Fork pull requests.** The summary line is the bold form that the fork comment publisher turns into plain bold text, so the comment on a fork pull request keeps the layout.
+- **Section and lock.** `report` replaces the whole base section, so a repository policy that sets only `report.annotations` keeps the block on, because the key defaults to on. A value that is not a boolean is reported as an Info `EIP-Config` finding and the block stays on.
+
+## Since last review
+
+When a new commit is pushed to a pull request, `report.md`, and so the sticky comment, carries a collapsed "Since last review" block after the header and run link, before the findings table. It shows what changed since the last commit EIP reviewed on the same pull request: the commits and files since then, and the findings that are new, fixed or still open. It is for information only: the full review of the current head commit decides the merge check, and the block never changes a finding, its status or the gate, so it is on by default. Only the reusable review workflow looks up the earlier run, so the composite action writes no block.
+
+```yaml
+report:
+  sinceLastReview:
+    enabled: false   # default true
+```
+
+```text
+▸ Since last review (commit abc1234 → def5678): 2 new, 1 fixed, 5 still open
+  Commits since (3) · Files changed since (4) · New (2) · Fixed (1) · Still open (5)
+```
+
+- **Matching.** Findings are matched by their finding id, the version 2 fingerprint (rule, file, normalised message and occurrence, with no line number), so a finding whose lines moved stays the same finding. **New** is in this run and not in the earlier one, **Fixed** is in the earlier run and not active in this one (the row says whether this run has it suppressed or dismissed, or it is fixed or no longer detected), and **Still open** is in both. AI findings and `EIP-Config` notes are left out, as the [baseline](#advisory-versus-gating) leaves them out, because the wording of an AI finding, and so its id, changes between runs.
+- **How it differs from the baseline.** The baseline compares with the default branch and answers "did this pull request introduce the finding?"; it sets each finding's status, and `gate.newFindingsOnly` can gate on it. This block compares with the previous review of the same pull request and answers "what did the latest push change?"; it has no effect on the gate. A finding can be `new` against the baseline and "still open" here.
+- **Which earlier run counts.** The newest earlier run of the same caller workflow on this pull request that completed and uploaded its findings artefact, whatever its gate result; a cancelled run, or one without the artefact, is skipped. The Actions API decides: the run must be a `pull_request` run of exactly the caller workflow file, from a branch of this repository, with this pull request into the default branch in its `pull_requests` list, and another, older run than the current one (a smaller run id; a re-run keeps its run id, so it never compares with itself). It can be on the current head commit, for example a new run after a change of base. The comment carries a hidden marker, `<!-- eip-last-reviewed head=<commit> run=<run id> -->`; because anyone with write access can edit the comment, it only adds its run to the runs to check, that run is checked like any other, and it is used only when no newer run counts.
+- **Force-push or rebase.** When the last reviewed commit is not in the history of the branch any more, the block is one line and only the full review shows. With no new commit (an earlier run on the same head commit, for example before a change of base), the block says so and still compares findings, because a policy or base change can change them. After a merge from the base branch, the file list keeps only files that the pull request changes against its base.
+- **One line instead of the block.** A fork pull request (the fork controls the files of its earlier runs), a pull request into a branch other than the default branch, a first review, an expired artefact (`artifact-retention-days`, 14 days by default), an API error or a refused artefact each give one line with a reason code and its explanation. A merge queue run has no block, because there is no earlier review of the same pull request.
+- **Trust.** The earlier artefact is untrusted: a run that uses an edited copy of the caller workflow can upload any `findings.json`. It is read outside the checkout, as a zip of at most 10 MB that holds only `findings.json` of at most 5 MB, schema version 1.x, with the head commit of its run and this repository, and at most 5,000 findings with a valid finding id. A forged artefact can invent "fixed" rows or label a current finding "still open" instead of "new", but it cannot hide a current finding: the findings table comes from the current run, and when the comment is too long the block is cut to its one-line summary before any current finding is cut. The block warns when the caller workflow file on the earlier run's commits differs from the default branch's copy, when a commit since changes `.github/workflows/`, `.github/eip/` or the policy file, and when the effective policy changed. A push ruleset on `.github/workflows/**`, with `CODEOWNERS` on the same path, is the recommended control (see [who can run a command](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/baseline-decisions.md#who-can-run-a-command)).
+- **Token.** The lookup reads runs and artefacts with the `baseline-token` secret when it is set, and otherwise with the run's own token, which reads them in a public repository. In a private repository without the secret, the block is one line that says so.
+- **Untrusted text.** Short commit ids link to their commit pages. Commit subjects and file names come from the pull request, and a fixed finding's rule and file from the earlier artefact. Invisible and format characters and backticks go, control characters and white space fold to one space, the text is redacted with the `secretScan` patterns and the built-in PII patterns and written as a code span on one line, cut to 80 characters for a subject and 200 for a file. A rule from the earlier artefact must be a plain rule id.
+- **Caps.** At most 20 commits, 50 files and 25 rows per group, each list ending in `- … and N more`; the block is shrunk until it is under 6,000 characters.
+- **Section and lock.** `report` replaces the whole base section, so a repository policy that sets only `report.annotations` keeps the block on, because the key defaults to on. A value that is not a boolean is reported as an Info `EIP-Config` finding and the block stays on.
+
+## Suppressions with expiry
+
+A policy suppression matches a finding by rule and, optionally, by file glob. The glob supports `**` (any path) and `*` (any characters except `/`). The `file` glob uses the same dialect as custom rules (see [Custom rules](#custom-rules)): `**/` also matches no directory, so `src/**/*.ts` matches `src/app.ts` as well as `src/deep/app.ts`; `?` matches one character, not a literal `?`; and a leading `./` is ignored. The examples below do not change meaning.
+
+A suppression with `expires` stops matching after that date (the expiry day itself still matches). Always write `reason` and `expires` as a quoted ISO date: an unparseable date is read as no expiry.
+
+```yaml
+suppressions:
+  - rule: SecretScan
+    file: tests/fixtures/**
+    reason: Synthetic credentials used by the fixture loader
+    expires: "2027-06-30"
+  - rule: ArchitectureBoundary
+    file: src/ui/screens-pending/**
+    reason: Screens awaiting migration to the API client
+    expires: "2027-03-31"
+  - rule: TestExpectation
+    reason: Prototype folder has no test harness yet
+    expires: "2027-01-31"
+```
+
+`rule` is the finding rule: `SecretScan`, `Custom-<id>` (see [Custom rules](#custom-rules)), `ArchitectureBoundary`, `TestExpectation`, `PrRisk`, `CrossRepo-BoundaryViolation`, `WorkItemLinkage`, `PrHygiene-Title`, `PrHygiene-Description`, `PrHygiene-WorkItem` (see [PR hygiene](#pr-hygiene)) or `*` for any rule. A finding with no file (such as `TestExpectation`) cannot match a rule that has a `file` glob, so leave `file` out for those.
+
+For one line of code, use an inline marker on the line or on the line above it:
+
+```text
+// eip-ignore:PrRisk
+# eip-ignore:SecretScan
+/* eip-ignore:* */
+```
+
+An inline marker matches a finding by file and line number, so it works only for findings that carry a line number. `SecretScan` reports the line in the file at the pull request head, taken from the diff hunks, for new and modified files alike, so a marker on or above the line works in both. A fingerprint includes the line, so a `SecretScan` finding in a modified file takes a new fingerprint once, and a fingerprint-based de-duplication opens it as new once (see [integrations](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/integrations.md)). `ArchitectureBoundary` and `TestExpectation` findings have no line: suppress them for a whole file with a file marker, or with a policy suppression.
+
+### Suppress a rule for a whole file
+
+A file marker lists rules to suppress for every finding in the file, with or without a line number. Put it in a comment in the first 10 lines of the changed file:
+
+```text
+// eip-ignore-file: ArchitectureBoundary
+# eip-ignore-file: ArchitectureBoundary, Custom-no-console-log
+/* eip-ignore-file: TestExpectation, PrRisk */
+```
+
+- The marker applies only to the file that holds it. The rule names are the finding rules listed above, matched without regard to case.
+- A rule id has the shape of a custom rule id: a letter, then letters, digits, `.`, `_` or `-`, at most 64 characters. An entry that is not a valid id is dropped and the other entries still apply.
+- `SecretScan` is not accepted in a file marker: a pull request could hide every secret it adds with one comment on line 1. A line marker covers one visible line. To suppress `SecretScan` for a file, use a policy suppression with a `file` glob; the workflow reads the policy from the base commit, so a pull request cannot add one. A file marker that names `SecretScan` is not honoured, and one Info `EIP-Config` finding reports it. A file marker does not suppress a result of a secret scanner read through [ingest](Ingest-scanner-results#secret-scanners) either; an entry that names the rule of such a result in the same file has no effect, and the same Info `EIP-Config` finding reports it.
+- `*` is not accepted. A line marker that uses `*` covers one line; the same wildcard on a file would silence every check on the file, secrets included, with one comment. List the rules instead, so each suppressed rule is visible in review and in `SuppressionReason`.
+- A marker after line 10 has no effect. The rule list is the rest of the line; write the reason on a separate comment line. A reason on the same line makes that entry an invalid id: it is dropped, and the one Info `EIP-Config` finding reports how many entries were dropped.
+- The host matches markers in the text of the first lines and does not parse code, so a marker inside a string or a test fixture in those lines is honoured, as a line marker is.
+- File markers follow `inlineSuppressions.enabled`. When it is `false` they are ignored and counted with the other markers in the one Info `EIP-Config` finding.
+- A suppressed finding reports `SuppressionReason` `Inline eip-ignore-file:<Rule>` and `SuppressionSource` `inline`. A line marker is checked first, then a file marker, then policy suppressions.
+- A finding with no file, such as an `EIP-Config` finding, cannot be suppressed by a file marker.
+
+### Turn inline markers off for gating
+
+A pull request can add `eip-ignore` markers to the files it changes, so in gating mode a pull request can silence its own findings. `inlineSuppressions.enabled: false` makes the host ignore every inline marker. Policy suppressions still apply, and they come from the policy file, which the workflow reads from the base commit by default.
+
+```yaml
+inlineSuppressions:
+  enabled: false
+```
+
+- The setting is its own section because `suppressions` is a list, so a `suppressions.allowInline` key has no place in it.
+- A missing section or key means `true`: inline markers suppress. A value that is not a boolean means `false`, so a misspelt switch never leaves markers active (see [Booleans](#booleans)).
+- When markers are ignored, the report carries one Info `EIP-Config` finding with the number of ignored markers. It never gates.
+- The base policy sets `enabled: true`. Set `false` in your repository policy when the gate blocks merges. Write the whole `inlineSuppressions` section, as shown above.
+- `policy-source: head`, and the advisory `head-fallback` used when the base has no policy file, read the policy from the pull request, so a pull request can edit its own `inlineSuppressions` switch. Use the default `policy-source: base` for gating runs.
+
+Suppressed findings are excluded from the gate and from the active counts. They stay in `findings.json` with `IsSuppressed`, `SuppressionReason` and `SuppressionSource` (`policy`, `inline`, or `decision` for a recorded dismissal).
+
+### Accept or dismiss a finding from the pull request
+
+With the opt-in baseline command workflow, a maintainer comments `/eip dismiss <finding-id> <reason>` or `/eip accept <finding-id>` on the pull request. The finding id is in the `Id` column of the comment's findings table. The workflow opens a pull request that records the decision, its reason and its author in `.github/eip/baseline-decisions.json`, so each decision is reviewed before it lands.
+
+```text
+/eip dismiss 0123456789abcdef0123456789abcdef Synthetic key in a test fixture
+/eip accept fedcba9876543210fedcba9876543210
+```
+
+- A comment holds one command on one line. Only a commenter with write, maintain or admin permission is acted on, and only on a pull request from a branch of the repository: a fork pull request is refused.
+- A merged dismissal takes effect in later pull request runs: the review reads the decisions file from the base commit, and a finding with a dismissal in force is suppressed (`SuppressionSource: decision`), does not gate, and is listed in the report as dismissed with its reason and who decided. Its id must match the finding exactly, so it covers that one finding and not the rule. An acceptance has no effect on the run. A `SecretScan` finding, a Blocker or a pull-request-level finding (no file) cannot be dismissed: use a policy suppression for those.
+- To make a dismissal end, add `"expires": "2030-12-31"` (the last day it applies, UTC) to its entry in the decisions pull request. From the next day the finding gates again and the run adds one Info note with the number of expired dismissals.
+- The decisions file is never read from the pull request, and with `policy-source: head` it is not read at all (the run adds an Info note). An invalid entry is skipped with a note, an invalid file is ignored with a note, and neither fails the run.
+- Use a policy suppression with an expiry when a whole rule or path should stop gating; use a dismissal for one reviewed finding.
+
+The caller template, the trust boundary and the file format are in [Baseline decisions](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/baseline-decisions.md).
+
+### Explain a finding from the pull request
+
+With the same opt-in workflow, anyone with read access comments `/eip explain <finding-id>` to get one reply that explains the finding: its rule and title, severity, status, location and gate, what the rule checks, the finding's message, how to fix it with a link to its page in these docs, and how to suppress it.
+
+```text
+/eip explain 0123456789abcdef0123456789abcdef
+```
+
+- The reply is deterministic: it comes from the curated rule catalogue `.github/scripts/eip-rule-explanations.json` at the pinned `eip-ref` and from the finding's fields, with no AI. A rule from your policy, an ingested scanner or the AI reviewer gets the text of its family, and a rule with no curated text gets a generic line.
+- The finding's message is shown through the same sanitiser as a dismissal reason, and other fields only when they pass an allow-list, so a finding cannot inject a mention, a link or Markdown into the reply.
+- A fork pull request is refused, as for a dismissal.
+
+The template, the catalogue and the trust boundary are in [EIP commands](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/eip-commands.md).
+
+## Advisory versus gating
+
+The gate fails when the worst active finding is at or above `failThreshold`. Both the policy and the workflow must be set to block (see [Adoption 2](Adoption-2-Enforce)).
+
+One exception: a finding of a [PR hygiene](#pr-hygiene) rule in `error` mode (`prHygiene.<rule>.mode: error`) blocks a gating run whatever its severity and whatever `failThreshold` is, and `newFindingsOnly` does not exempt it. It still does not block under an advisory gate (`advisoryOnly: true`, or the workflow input `advisory-only: true`), when it is suppressed, or when `plugins.PrHygiene.advisoryOnly` is `true`. A rule in `warning` mode never blocks. `findings.json` marks an `error` mode finding with `blocksAtAnySeverity: true` ([Findings that block at any severity](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/artefact-schemas.md#findings-that-block-at-any-severity)).
+
+Advisory rollout:
+
+```yaml
+gate:
+  failThreshold: Blocker
+  advisoryOnly: true
+  pluginTimeoutSeconds: 30
+```
+
+Block only on findings that are new since a baseline:
+
+```yaml
+gate:
+  failThreshold: Major
+  advisoryOnly: false
+  newFindingsOnly: true
+```
+
+A finding is `new` unless its v2 fingerprint (rule, file, normalised text and occurrence, with no line number) is in the baseline named by the `EIP_BASELINE_PATH` environment variable, a previous `baseline.json` or `findings.json`. Without a baseline every finding is new, so the setting changes nothing. Suppressed, AI, `EIP-Config` and advisory-only findings never gate, whatever their status. `SecretScan` findings are never exempted: with `newFindingsOnly` they still gate by `failThreshold`, because `existing` is a text match (rule, file, normalised message, occurrence), so a swapped secret of the same pattern in the same file, a higher complexity count whose number the message normalises away, or shifted occurrence labels would otherwise read as existing. A gating `SecretScan` finding can therefore show `status: existing` in `findings.json` and the report while it still fails the gate. Supply the baseline from the default branch's run artefact at a path outside the checkout (for example under `runner.temp`); a path inside the checkout, a symbolic link, a file over 5 MB or an unreadable file is refused with an Info `EIP-Config` note and every finding is then new. In the reusable workflow, a run on the default branch with `publish-baseline: true` uploads the baseline and `use-baseline: true` supplies it to pull request runs; see [Baseline for new findings only](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/cross-repo-consumption.md#10-baseline-for-new-findings-only). A run of the Review Host outside the workflow can set the variable. A baseline saved for a local run must live outside the checkout (for example under the system temporary directory), because a path inside the checkout is refused. The default is `false`.
+
+Block on `Major` and above, keep two plugins advisory:
+
+```yaml
+gate:
+  failThreshold: Major
+  advisoryOnly: false
+  pluginTimeoutSeconds: 30
+
+plugins:
+  PrRisk:
+    enabled: true
+    advisoryOnly: true
+  TestExpectation:
+    enabled: true
+    advisoryOnly: true
+```
+
+Turn a plugin off:
+
+```yaml
+plugins:
+  IncidentCorrelation:
+    enabled: false
+  WorkItemLinkage:
+    enabled: false
+```
+
+Plugin names are `ArchitectureBoundary`, `SecretScan`, `TestExpectation`, `PrRisk`, `CrossRepoBoundary`, `WorkItemLinkage`, `PrHygiene`, `IncidentCorrelation` (a stub that emits no findings), `AICodeReview` and `ReasoningStub`. AI plugins are always advisory; `advisoryOnly: false` on them is ignored.
+
+## Risk thresholds and critical paths
+
+Keys you leave out take the same defaults as the base policy.
+
+```yaml
+prRisk:
+  enabled: true
+  warnIfChangedFilesOver: 40
+  warnIfDiffLinesOver: 1200
+  warnIfDeletesUnderPaths: [src/payments]
+  warnIfRiskScoreOver: 70
+  criticalPathPrefixes: [src/payments, src/auth]
+  apiPathIndicators: [api, client, controller, contract, openapi]
+  dimensions:
+    analyzers:
+      BlastRadius: { enabled: true }
+      HotspotChurn: { enabled: false }
+  weights:
+    componentComplexity: 0.12
+    filesTouched: 0.16
+    conditionalLogic: 0.12
+    branchingLogic: 0.10
+    cyclomaticComplexity: 0.14
+    dataApiDependency: 0.12
+    testImpact: 0.14
+    riskUnknowns: 0.10
+```
+
+A complexity finding exists only for a function that is over a limit of its own. These keys set the limit per function; the PR-wide keys (`warnIfConditionalLogicOver`, `warnIfBranchingLogicOver`, `warnIfCyclomaticComplexityOver`) only score each dimension from the PR total.
+
+| Key | Default | A function is over its limit when it has more than this |
+|-----|---------|---------------------------------------------------------|
+| `warnIfFunctionCyclomaticOver` | 15 | cyclomatic complexity |
+| `warnIfFunctionCognitiveOver` | 15 | cognitive complexity |
+| `warnIfFunctionConditionalOver` | 15 | decision points and logical operators |
+| `warnIfFunctionBranchingOver` | 15 | `return`, `throw`, `break` and `continue` statements |
+
+A function nested six levels deep or more is over the nesting limit; that limit is fixed. A function that is over one or more limits raises one `PrRisk-FunctionComplexity` finding at its first line. The finding names the function and lists every metric that is over its limit with the value and the limit, for example ``Function `Route` is over its per-function limits: cyclomatic complexity 21 (limit 15); cognitive complexity 20 (limit 15).`` A run reports at most five functions, the one furthest over its limits first (the sum of the excess over each limit). The dimension summaries in the report list the functions of each dimension and say how many more are over the limit. The PR total appears only in the dimension summary and scores the dimension. A function that is within its limits raises no finding, however large the PR total is. A dimension that `prRisk.dimensions.analyzers` switches off adds no metric to the finding. Where no changed file is in a language the AST reader covers (C#, TypeScript, JavaScript, Python and Java), a per-file count from the diff is compared with the PR-wide thresholds instead, and the findings are `PrRisk-CyclomaticComplexity`, `PrRisk-CognitiveComplexity`, `PrRisk-ConditionalLogic`, `PrRisk-BranchingLogic` and `PrRisk-NestingDepth`.
+
+```yaml
+prRisk:
+  warnIfFunctionCyclomaticOver: 12
+  warnIfFunctionCognitiveOver: 12
+```
+
+The interface change dimension counts added lines that declare or export a public type, function or member (C# `public` types and `public`/`protected` virtual, abstract and override members, TypeScript and JavaScript `export` declarations, and Python `def`) and scores the PR total against a fixed threshold of 5. At 5 or more, EIP raises one `Minor` `PrRisk-InterfaceChangeRisk` finding for each file that has such lines, at the first changed line of the file, for example `Changes 3 public interface/API surface(s) here, the first at line 12; the PR changes 7 in 2 file(s), threshold is 5.` Because the finding names its file, a [baseline dismissal](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/baseline-decisions.md) can apply to it, and its fingerprint has no line, so it holds when the line or the counts move. A run reports at most five files, the one with the most changes first and then by path; the dimension summary says how many more files have interface changes, and `PrRisk.InterfaceChangeRisk` appears under the report limits. The PR total, the score and the tier do not depend on the cap. A diff with no file headers gives one finding with no file.
+
+## Hotspot churn and blast radius
+
+Two PR risk dimensions look beyond the diff. Both leave out the changed files that carry no code signal, and blast radius says how sure it is of each importer it counts.
+
+**Files that are left out.** `paths.exclude` removes its files before any check runs (see [Exclude paths](#exclude-paths)). Then one classifier, used by both dimensions, leaves out three more kinds of changed file by path alone:
+
+| Kind | Files |
+|------|-------|
+| Documentation | `*.md`, `*.mdx`, `*.markdown`, `*.rst`, `*.txt`, `*.adoc`, `*.svg` (text, not binary), any file under a `docs` directory, and extensionless `README`, `LICENSE`, `NOTICE`, `AUTHORS`, `COPYING` and `CHANGELOG` |
+| Binary | images (`*.png`, `*.jpg`, `*.gif` and others), fonts, archives, PDFs, media and compiled output |
+| Config only | `*.json`, `*.yml`, `*.yaml`, `*.toml`, `*.ini`, `*.cfg`, `*.conf`, `*.properties`, `*.lock`, `go.sum`, `.editorconfig` and `.gitignore` |
+
+Hotspot churn does not count the commits of these files and they cannot be the hotspot, so a pull request that touches `README.md` is never flagged for its churn. One exception: hotspot churn keeps CI and deploy definitions (`.github/workflows/**`, `azure-pipelines*.yml`, `.gitlab-ci.yml`, `docker-compose*.yml`, YAML under a `deploy`, `k8s`, `charts` or `helm` directory) and dependency manifests (`package.json`, `*.csproj`), because a file that changes often there is a real defect signal even though it is configuration. Blast radius still skips them, because no source file imports them. Blast radius looks for importers of source files only. Each dimension names how many changed files it left out in its summary, for example `3 changed file(s) skipped as documentation, config or binary.` A pull request that changes only such files has nothing to measure: both dimensions score 0. That is a measured zero, not a skipped dimension, so the rule for a dimension that did not run is unchanged: a skipped dimension (time budget or git timeout) still counts at its own weight as unknown and never lowers the score.
+
+**How blast radius matches an importer.** A file counts as an importer of a changed file when one of its imports names that file's module path, not its base name. The match is made per language:
+
+| Language | Match | Confidence |
+|----------|-------|------------|
+| TypeScript and JavaScript | A relative specifier (`./utils`, `../lib/utils`) that resolves to the changed file, with or without an extension, and a directory specifier (`../lib`) that resolves to the changed `index` file of that directory. A repository path (`src/lib/utils`) | High |
+| TypeScript and JavaScript | A path under an assumed alias root (`@/lib/utils`, `~/lib/utils`) or relative to an unknown root (`lib/utils`) | Medium |
+| Python | A dotted module path from the repository root (`src.pkg.orders`), a relative import (`from .orders import place`, `from .. import orders`) and `from <package> import <module>`; `__init__.py` is the module of its package | High |
+| Python | A dotted suffix of the module path (`pkg.orders`) | Medium |
+| Java | The dotted path of the file from the repository root | High |
+| Java | The qualified class name (`com.acme.Orders`) as a suffix of the path, including `import static` | Medium |
+| C# | `using` of the namespace that the changed file declares and its type name (`using static Acme.Orders.Checkout;`, `using Shipping = Acme.Orders.Checkout;`) | High |
+| C# | `using` of the directory-qualified name (`Orders.Checkout`) when the changed file declares no namespace | Medium |
+| All | The base name alone (a package named like the changed file, `using Other.Checkout;`), and a C# `using` that names another namespace than the one the changed file declares | Low |
+
+C# imports namespaces, not files, so `using Acme.Orders;` is not attributed to one file. The base names `index`, `utils`, `util`, `types`, `helpers`, `helper`, `common`, `constants` and `__init__` never match on the base name alone, so a changed `index.ts`, `utils.cs` or `types.py` does not match every import that happens to contain that word.
+
+**What each confidence does.** High and medium importers count: they set the dimension score and the `PrRisk-BlastRadius` finding (Info, at 20 importers), and the finding message says how many were resolved by path and by qualified name. Low matches never count and never raise the risk score or a finding. The dimension summary names them once, for example `3 more file(s) match by base name only (low confidence) and are not counted.`, and whenever any importer is medium or low the summary gives the high and medium counts too.
+
+## Work-item references
+
+Opt in to an `Info` finding when a pull request names no work item (`#123` or `AB#456`):
+
+```yaml
+businessContext:
+  enabled: true
+  workItemLinkCheckEnabled: true
+  workItemRequireRef: true
+  fetchFullContext: false
+```
+
+## PR hygiene
+
+`prHygiene` holds rules about the pull request itself: its title, its description, a linked issue or work item, the state of the GitHub issues it closes ([Linked issue state](#linked-issue-state)), and whether its files stay inside the areas it declares ([Changes in scope](#changes-in-scope)). Each rule is off until its `mode` is `warning` or `error` (or, without `mode`, its `enabled` is `true`), so a policy without the section, or with a rule left out, reports nothing.
+
+```yaml
+prHygiene:
+  title:
+    mode: error
+    minLength: 12
+    pattern: '^(feat|fix|docs|chore|refactor|test|ci)(\([a-z0-9-]+\))?!?: .+'
+    severity: Minor
+  description:
+    mode: warning
+    minLength: 40
+    requiredLines:
+      - '## Summary'
+      - '## Testing'
+      - '- [x] No secrets or personal data in the diff'
+    template:
+      enabled: true          # judge the description by the sections of the pull request template (the templates section)
+      minSectionLength: 10
+      placeholders: ['TBD']
+    severity: Minor
+  linkedWorkItem:
+    mode: off
+    patterns: ['ACME-[0-9]+']
+    severity: Major
+  linkedIssue:
+    mode: warning
+    allowedRepositories: ['acme-co/acme-platform']
+    requiredLabel: ready
+  scope:
+    mode: warning            # needs areas in the templates section; see Changes in scope
+    requireDeclared: false
+```
+
+#### Modes
+
+`mode` says whether a rule runs and whether its findings can block a merge:
+
+| Mode | What it does |
+|------|--------------|
+| `off` | The rule does not run and has no row in the [Pre-merge checks](#pre-merge-checks) table. |
+| `warning` | The rule runs. Its findings are advisory: they are reported but never block a merge, whatever their severity (`advisoryOnly: true` in `findings.json`). |
+| `error` | The rule runs. Its findings block a gating run whatever their severity, so `severity` only sets how they are shown. `gate.failThreshold` (the lowest severity that fails the run) and `gate.newFindingsOnly` (which lets a finding already in the baseline pass) do not apply to them. Under an advisory gate nothing blocks ([Advisory versus gating](#advisory-versus-gating)). |
+
+Write the value in lower case; the loader and the [policy schema](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/review-host/policy/policy.schema.json) also accept other letter case, such as `Error`. A value that is not `off`, `warning` or `error` is reported as an Info `EIP-Config` note (EIP's note about its own setup, which never blocks) and ignored, so `enabled` decides instead.
+
+**Without `mode`.** A policy written before `mode` keeps working: `enabled: true` runs the rule and its findings gate by their `severity`, like other deterministic findings; `enabled: false`, or no `enabled`, is the same as `off`. When a rule sets both and they disagree (for example `mode: error` with `enabled: false`), `mode` wins and an Info `EIP-Config` note names the conflict. Set only `mode` in the policy layer you own: an `enabled` may come from the base or the organisation policy, and it is read only when no layer sets `mode`. An organisation policy can lock a mode, for example `prHygiene.title.mode` ([Lock the mode of a pull request rule](Organisation-policy#lock-the-mode-of-a-pull-request-rule)).
+
+| Key | Meaning | Default |
+|-----|---------|---------|
+| `title.mode` | `off`, `warning` or `error`; see [Modes](#modes). | Not set, so `title.enabled` applies |
+| `title.enabled` | Turns the title rule on when `mode` is not set; its findings then gate by `title.severity`. | `false` |
+| `title.minLength` | Fewest characters of the trimmed title, from 0 to 2000. `0` checks no length. | `10` |
+| `title.pattern` | A .NET regular expression the title must match, at most 500 characters. It is case-sensitive; start it with `(?i)` to ignore case. | None |
+| `title.severity` | `Info`, `Minor`, `Major` or `Blocker`, in any case. | `Minor` |
+| `description.mode` | As `title.mode`. | Not set, so `description.enabled` applies |
+| `description.enabled` | Turns the description rule on when `mode` is not set. An empty description is then a finding. | `false` |
+| `description.minLength` | Fewest characters of the trimmed description, from 0 to 2000. `0` checks only that it is not empty. | `20` |
+| `description.requiredLines` | Headings or checkbox lines the description must hold, at most 20 of 200 characters. | None |
+| `description.template.enabled` | Takes the required sections from the effective pull request template and checks each: see [Template-aware description check](#template-aware-description-check). | `false` |
+| `description.template.minSectionLength` | Characters a section that keeps the template's example text must add to it, from 0 to 2000. | `10` |
+| `description.template.placeholders` | More texts that count as example text when they are all a section holds, for example `TBD`, at most 20 of 200 characters. | None |
+| `description.severity` | As `title.severity`. | `Minor` |
+| `linkedWorkItem.mode` | As `title.mode`. | Not set, so `linkedWorkItem.enabled` applies |
+| `linkedWorkItem.enabled` | Turns the linked work item rule on when `mode` is not set. | `false` |
+| `linkedWorkItem.patterns` | More reference forms, as .NET regular expressions, at most 10 of 500 characters. | None |
+| `linkedWorkItem.severity` | As `title.severity`. | `Minor` |
+| `linkedIssue.*` | The keys of the linked issue state check; see [Linked issue state](#linked-issue-state). | `mode` not set and `enabled` not true, so off |
+| `scope.*` | The keys of the changes in scope check; see [Changes in scope](#changes-in-scope). | `mode` not set and `enabled` not true, so off |
+
+What each rule reports. Every finding except `PrHygiene-OutOfScope` has no file, and every message is fixed text that never repeats the pull request text (the scope findings name only areas of the policy; see [Changes in scope](#changes-in-scope)):
+
+| Finding id | Rule | When |
+|------------|------|------|
+| `PrHygiene-TitleTooShort` | `PrHygiene-Title` | The trimmed title is shorter than `title.minLength`. |
+| `PrHygiene-TitlePattern` | `PrHygiene-Title` | `title.pattern` is set and the trimmed title does not match it. |
+| `PrHygiene-DescriptionEmpty` | `PrHygiene-Description` | The description is empty. |
+| `PrHygiene-DescriptionTooShort` | `PrHygiene-Description` | The description is not empty and shorter than `description.minLength`. |
+| `PrHygiene-DescriptionMissingLine` | `PrHygiene-Description` | One finding for each entry of `description.requiredLines` that no line of the description matches; the message names the entry. |
+| `PrHygiene-DescriptionSectionEmpty` | `PrHygiene-Description` | `description.template.enabled` is on and a required section of the pull request template has its heading in the description and no text under it. The message names the section from the template. |
+| `PrHygiene-DescriptionPlaceholder` | `PrHygiene-Description` | `description.template.enabled` is on and a required section holds only the template's example text, one of `description.template.placeholders`, or less than `minSectionLength` characters beyond the example text. |
+| `PrHygiene-NoWorkItem` | `PrHygiene-WorkItem` | The title and the description reference no issue or work item. |
+| The eight linked issue findings, such as `PrHygiene-LinkedIssueClosed` | `PrHygiene-LinkedIssue` | A problem with an issue the pull request closes, or no closing reference; each finding is listed in [Linked issue state](#linked-issue-state). |
+| The three scope findings, such as `PrHygiene-OutOfScope` | `PrHygiene-Scope` | A changed file outside the declared areas, a declared name that is not an area, or no declared scope; each finding is listed in [Changes in scope](#changes-in-scope). `PrHygiene-OutOfScope` has a file; the others have none. |
+
+How the rules read the pull request:
+
+- **Source.** The title and the description come from `EIP_PR_TITLE` and `EIP_PR_BODY`. The reusable workflow and the composite action set both from the `pull_request` event and pass the first 8,192 characters of the description, so a required line after that point is not seen. A run without a title (a local run that does not set `EIP_PR_TITLE`, or a merge queue run) skips the rules and lists the skip under Analysis limits. The caller template runs on `opened`, `synchronize`, `reopened` and `ready_for_review`; add `edited` to its `pull_request` types to check the pull request again when its title or description changes.
+- **HTML comments.** `<!-- ... -->` comments are removed from the description before every check, so a description that holds only the comments of a pull request template is empty, and a heading or a `Closes #123` inside a comment does not count.
+- **Invisible characters.** Characters that take up no space on the page, such as the zero-width space and the byte order mark, are removed from the description before every check, as are control characters other than tab and line breaks. They no longer count towards `minLength`, hide a line in `requiredLines`, or split a work item reference.
+- **Required lines.** A line of the description matches an entry when the two are equal after trimming, case ignored, so `## summary` matches `## Summary` and `### Summary` does not. An entry written as an unticked checkbox (`- [ ] Tests added`) matches a box with the same text, ticked or not, after any of the bullets `-`, `*` and `+`; an entry written ticked (`- [x] Tests added`) matches only a ticked box.
+- **Work item references.** The built-in forms are those of `WorkItemLinkage`: `#123`, `acme-co/acme-orders-web#123` (both also after a closing keyword such as `Closes` or `Fixes`) and the Azure DevOps `AB#123`, and also a closing keyword followed by an issue URL (`Fixes https://github.com/acme-co/acme-orders-web/issues/12`). Any `#` followed by digits counts, wherever it is in the title or the description. `linkedWorkItem.patterns` adds forms, such as the keys of another tracker.
+- **Regular expressions.** Each pattern has a 250 ms match timeout. A title pattern that times out counts as not matching, a work item pattern that times out counts as no match, and each adds an Info `EIP-Config` note.
+- **Configuration problems.** A `mode` that is not `off`, `warning` or `error`, a `mode` that disagrees with `enabled`, a `minLength` that is not a whole number from 0 to 2000, an unknown `severity`, an empty, over-long or invalid pattern and an empty or over-long required line are Info `EIP-Config` findings; the default is used or the entry is skipped, and the rule still runs.
+- **Pipeline.** Findings carry `SourcePlugin: PrHygiene`. How they gate depends on the [mode](#modes): `warning` never blocks, `error` blocks at any severity, and a rule turned on with `enabled` and no `mode` gates by `gate.failThreshold` like the other deterministic checks. They appear in `findings.json`, `report.md` and the pull request comment and have fingerprints. Like the other findings that have no file, they are not in `results.sarif`, so Code Scanning does not annotate them. `plugins.PrHygiene.advisoryOnly: true` keeps them out of the gate, and a policy suppression with `rule: PrHygiene-Title` (no `file`) suppresses the title findings. A suppression with `rule: PrHygiene-Scope` suppresses the scope findings; add a `file` glob to suppress the out-of-scope findings of some files only.
+- **Overlay.** A `prHygiene` section in your repository policy replaces the whole base section, so list every rule you want in your file. The base policy has no `prHygiene` section.
+
+`businessContext.workItemRequireRef` is the simpler check: one Info `WorkItemLinkage-NoRef` finding for the numbered forms only. Use `prHygiene.linkedWorkItem` when the reference should gate a merge or another tracker's keys count.
+
+### Linked issue state
+
+`prHygiene.linkedIssue` checks each GitHub issue that the pull request says it closes. A closing reference is a closing keyword (`Closes`, `Fixes` or `Resolves`, and their other forms `close`, `closed`, `fix`, `fixed`, `resolve` and `resolved`, in any case, optionally followed by a colon) and then `#123`, `acme-co/acme-platform#123` or a full issue URL such as `https://github.com/acme-co/acme-platform/issues/123` (a link to one of its comments, ending in `#issuecomment-456`, also names the issue). An issue URL counts only on the run's GitHub server (`GITHUB_SERVER_URL`, which GitHub sets for every run, for example `https://github.com` or your GitHub Enterprise Server address; the host is compared without regard to case), so a link to another site is not read. A repository named `.` or `..` is not read either. A mention without a keyword, such as `see #12`, is not read, because a mention does not say the pull request delivers that issue. References inside HTML comments do not count. `linkedWorkItem` is a different check: it only asks whether any reference is there.
+
+The check passes when every issue it reads:
+
+- **exists** and is an issue, not a pull request (GitHub numbers issues and pull requests in one sequence, so `#12` can name either);
+- **is open**, including an issue that was closed and opened again, or, only when `allowClosedCompleted` is true, is closed as completed;
+- **is in this repository or in a repository of `allowedRepositories`**;
+- **carries `requiredLabel`**, when the policy sets one.
+
+```yaml
+prHygiene:
+  linkedIssue:
+    mode: warning                  # off (default), warning or error; see Modes
+    allowedRepositories: []        # more repositories whose issues count, as <org>/<repo>; this repository always counts
+    requiredLabel: null            # a label every linked issue must carry, for example ready; null checks no label
+    allowClosedCompleted: false    # true: an issue closed as completed also passes
+    requireClosingReference: true  # true: a pull request that closes no issue is a finding; false: it passes
+    severity: Minor
+```
+
+| Key | Meaning | Default |
+|-----|---------|---------|
+| `mode` | `off`, `warning` or `error`; see [Modes](#modes). `enabled: true` without `mode` also turns the check on, as for the other rules. | Not set, so off |
+| `allowedRepositories` | Repositories besides this one whose issues count, as `<org>/<repo>`, at most 20; case is ignored. GitHub is not asked about an issue in any other repository. With `policy-source: head` the policy is read from the pull request, so its author controls this list and can point the check at any repository the tokens can read; keep the default `policy-source: base` when that matters. | None |
+| `requiredLabel` | One label name that every linked issue must carry, matched without regard to case, at most 50 characters. `null` (or `~`, or an empty value) checks no label. | `null` |
+| `allowClosedCompleted` | Accept an issue closed as completed. Off by default, because a pull request rarely delivers work that is already done. | `false` |
+| `requireClosingReference` | Report a pull request that closes no issue. | `true` |
+| `severity` | As `title.severity`. | `Minor` |
+
+What it reports. Every finding has the rule `PrHygiene-LinkedIssue`, no file, and a fixed message that names only the reference (`#123`, or `<org>/<repo>#123` for another repository) and never the title, body or labels of the issue:
+
+| Finding id | When | Message |
+|------------|------|---------|
+| `PrHygiene-LinkedIssueMissing` | `requireClosingReference` is true and no closing reference is found | The pull request closes no issue. Add a closing reference such as 'Closes #123'. |
+| `PrHygiene-LinkedIssueNotFound` | GitHub answers 404 (not found): in this repository, or in another one read with the `issues-token` secret | Linked issue #123 does not exist or the run token cannot see it. |
+| `PrHygiene-LinkedIssueIsPullRequest` | The number is a pull request | #123 is a pull request, not an issue. |
+| `PrHygiene-LinkedIssueClosed` | The issue is closed and not accepted by `allowClosedCompleted`; the message gives GitHub's close reason in words | Linked issue #123 is closed (not planned). |
+| `PrHygiene-LinkedIssueMoved` | GitHub answers 301 (moved permanently): the issue was transferred to another repository; EIP does not follow the redirect | Linked issue #123 has moved to another repository. Reference it at its new place. |
+| `PrHygiene-LinkedIssueDisabled` | GitHub answers 410 (gone): issues are turned off in that repository | Issues are turned off in the repository of acme-co/acme-platform#123, so it cannot be a linked issue. |
+| `PrHygiene-LinkedIssueRepository` | The issue is in a repository outside this one and `allowedRepositories` | Linked issue acme-co/acme-legacy#123 is in a repository the policy does not allow (prHygiene.linkedIssue.allowedRepositories). |
+| `PrHygiene-LinkedIssueLabel` | The issue lacks `requiredLabel` | Linked issue #123 lacks the label 'ready' that the policy requires (prHygiene.linkedIssue.requiredLabel). |
+
+**The close reason.** GitHub's `state_reason` field says why an issue is in its state: `completed` (done), `not_planned` (will not be done), `duplicate`, or `reopened` (closed once and opened again, now open). The message writes them as completed, not planned, duplicate, or reason unknown. An issue closed before GitHub recorded reasons has no `state_reason` (`null`); EIP reads it as "closed, reason unknown", which never counts as completed. Older GitHub Enterprise Server versions do not have `duplicate` and report such an issue as `not_planned`; EIP takes the answer as it is.
+
+**How the issues are read.** The Review Host reads each issue with one call to the GitHub REST API, `GET /repos/<org>/<repo>/issues/<number>`, at the API address of the run (`GITHUB_API_URL`, which GitHub sets for every run, so GitHub Enterprise Server works too), before any check runs. No other endpoint is called. Only an `https` address is used, so the token never travels unencrypted: with any other `GITHUB_API_URL` nothing is sent and every issue is listed under Analysis limits as `api-unavailable`.
+
+- **Limits.** At most 5 issues per run (the first 5 by their place in the title and description), 10 seconds for all the calls together, and at most 2 MB read from one answer.
+- **Token.** The reusable workflow passes the run's own token, which `issues: write` of the workflow already allows to read issues, so callers need no new permission. A caller of the [composite action](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/cross-repo-consumption.md#13-use-as-a-step) grants `issues: read` to its job. For issues in other private repositories, pass the optional `issues-token` secret or input ([Issues token](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/cross-repo-consumption.md#9-optional-secrets-ai-and-persistence)). The token only goes into the `Authorization` header of those calls: it is removed from the environment before any check runs, and never reaches a plugin or an AI provider, a log line or an artefact.
+- **When GitHub cannot answer.** A status of 500 or more, a rate limit (429, or 403 with a rate-limit header), a time-out, a network failure, a missing token, or an issue the token cannot read gives **no finding**. The issue is listed under Analysis limits with a reason code, for example `linked-issue: #123 not checked (api-unavailable)`, and the row of the [Pre-merge checks](#pre-merge-checks) table shows `not run` with "The issue could not be read, so the check did not decide." The check never fails a merge because GitHub could not answer. The reason codes are explained in [Troubleshooting](Troubleshooting#why-does-the-linked-issue-check-say-not-run).
+- **A 404 in another repository.** GitHub answers 404 both for an issue that does not exist and for a private repository the token cannot see. In this repository, or with `issues-token`, that is the finding `PrHygiene-LinkedIssueNotFound`; in another repository without `issues-token` it is the reason code `no-access`.
+
+**Edge cases.**
+
+- **Fork pull requests.** The run token of a fork pull request is read-only, which is enough to read the issues of the base repository, so the check runs unchanged ([Fork pull requests](Fork-pull-requests)).
+- **Merge queue runs.** A merge queue run has no title or description, so the check does not run and the skip is listed under Analysis limits, as for the other `prHygiene` rules. The pull request run already decided.
+- **Edited description or issue.** The result changes only when the review runs again: add `edited` to the caller's `pull_request` types to recheck on a description edit. A label added or an issue closed later is seen at the next run.
+- **Long description.** References after the first 8,192 characters of the description are not seen, as for the other rules.
+
+### Template-aware description check
+
+`description.requiredLines` only asks that a heading is there, so a template heading with nothing under it, or with the template's own example text left as it was, passes. With `description.template.enabled: true` the description is also judged by the **effective pull request template**: the sections of the [`templates`](#templates) policy section, or, with `templates.pullRequest.source: repo-file`, the sections of the repository's own file, read at the base commit (the commit of the target branch, so a pull request is judged by the template it started from, never by a template it changes). A **required** section is one that the template does not mark optional; optional sections are never checked.
+
+```yaml
+prHygiene:
+  description:
+    mode: warning
+    template:
+      enabled: true         # default false
+      minSectionLength: 10  # characters a section must add to the template's example text, 0 to 2000
+      placeholders: ['TBD', 'n/a']   # more example texts, for any section
+templates:
+  pullRequest:
+    sections:
+      - heading: Summary
+        hint: What does the change do, and why?        # a hint is an HTML comment, so it is never text
+      - heading: Testing
+        placeholder: Describe how you tested the change.   # example text that a section must not keep alone
+```
+
+For each required section the check reads the lines under its heading, up to the next heading of level 1 or 2 (deeper headings such as `###` belong to the section):
+
+| Finding id | When | Message |
+|------------|------|---------|
+| `PrHygiene-DescriptionMissingLine` | The description has no level-2 heading (`## Testing`) for a required section. The heading matches with case ignored and white space folded; `### Testing` and a heading inside a code fence do not match. A heading that `requiredLines` already names is asked for once. | The pull request description lacks the line '## Testing' that the pull request template requires. |
+| `PrHygiene-DescriptionSectionEmpty` | The heading is there and, once HTML comments, blank lines and unticked checkboxes copied from the template are removed, no text is left. A ticked box, or an unticked box that is not in the template, is text. | The section 'Testing' of the pull request template is empty. |
+| `PrHygiene-DescriptionPlaceholder` | The text equals the template's example text for that section, or one of `placeholders`, after white space is folded to one space and case is ignored; or it keeps the example text and adds fewer than `minSectionLength` characters. | The section 'Testing' still holds the template's example text. |
+
+- **Section names come from the template**, never from the description, so the messages repeat no text of the pull request. One finding is reported for each section, at most 20.
+- **No example text, only the empty test.** A section whose template has a hint but no example text (a `Summary` that only asks a question) fails only when it is empty. `placeholders` applies to every required section, but only when the placeholder is all the section holds, so `TBD after the review` passes.
+- **No template, no check.** Without a `templates` section the template tests do not run, and an Info `EIP-Config` note says so; the row keeps its other reasons. With `source: repo-file` a file that the base commit lacks (or that is larger than 512 KB) is already an `EIP-Config` note, and a base commit that is not in the checkout is an [Analysis limits](Troubleshooting#why-does-my-report-say-analysis-was-limited) entry with the reason code `base-unavailable` (the commit is not in the checkout; fetch it, for example with `fetch-depth: 0`). In each case the template tests do not run.
+- **Gate.** The findings follow the rule's [mode](#modes) and `severity` like the other description findings.
+- **What it does not catch.** The check judges whether a section has text, not whether the text is useful. A section counts as empty when it has no letter or digit once characters that show nothing on the page (zero-width spaces and the like), HTML tags such as `<p>` or `<br>`, character references such as `&nbsp;` (a "non-breaking space" that shows as a blank) and punctuation such as `-` or `.` are set aside. A section that holds a single letter such as `x`, or only a link, still counts as filled in. Treat a pass as "every required section has some text", and keep human review for the content.
+
+### Changes in scope
+
+The scope check answers "does this pull request touch only what it says it touches?". The pull request names the areas it affects, the check compares every changed file with those areas, and a file outside them is a finding. It is deterministic: it reads names and paths, never the meaning of the code, and it does not use AI.
+
+An **area** is a name for a part of the code, such as `web` or `api`. The areas are defined once, in the `templates.areas` map of the policy: each name maps to path globs. A **glob** is a path pattern: `src/web/**` means every file under `src/web`, `*` stays inside one folder, and `**` crosses folders ([Custom rules](#custom-rules) has the full syntax). The globs are the same ones that the issue forms use ([Templates](#templates)).
+
+```yaml
+templates:
+  areas:
+    web: ['src/web/**']
+    api: ['src/api/**']
+    docs: ['docs/**']
+prHygiene:
+  scope:
+    mode: warning                  # off, warning or error; see Modes
+    heading: Scope                 # the description section that names the areas
+    sources: [description, linkedIssue]
+    alwaysInScope: ['**/*.md', '**/packages.lock.json', '**/package-lock.json']
+    requireDeclared: false         # true: a pull request that names no area is a finding
+    maxFiles: 10                   # at most this many out-of-scope files are reported
+    severity: Minor
+```
+
+**Where the areas are declared.** The check collects the names from two places, and a name from either one counts:
+
+- **The description.** A section headed `## Scope` (the heading is the `heading` key; case, extra spaces and zero-width characters do not matter). Write one area per line, with or without a list bullet, or several separated by commas. Backticks around a name are ignored. The section ends at the next heading of the same or a higher level (`##` or `#`), so a `###` heading inside it does not end it. A heading inside a code block, or inside an HTML comment, is not a heading, `_No response_` counts as nothing, and a heading line or a code block (its fence lines and everything inside the fence) inside the section is skipped, never read as a name.
+- **The issues the pull request closes.** The **Affected areas** field of an issue that the description closes (`Closes #12`), as the issue forms of the [Templates](#templates) section write it: GitHub puts each form field under a `### <label>` heading, and the check reads the `### Affected areas` part. Only that part of the issue body is kept: at most 2,000 characters and 50 lines. An issue that is a pull request, or that could not be read, adds no areas. `sources` chooses the places: `description`, `linkedIssue`, or both (the default).
+
+A name matches an area when the two are equal, case ignored. A part of a name, a path or a longer word does not match: `we`, `website` and `src/web` do not match the area `web`.
+
+**Who can change the declared scope.** The author of the pull request writes the Scope section, so the author chooses the areas. The `Affected areas` field of a closed issue can be edited by anyone who can edit that issue, so such a person can widen the scope of every pull request that closes it. Only the first 5 issues a pull request closes are read. Treat the declaration as something a reviewer must look at, not as proof.
+
+**How a file is judged.** A changed file is in scope when it matches a glob of any declared area, or a glob of `alwaysInScope`. The default `alwaysInScope` lets documents (`**/*.md`) and package lock files change in any pull request; set it to `[]` to let nothing through, or to your own list to replace the default. The files that the check looks at are every path in the pull request, including deleted, binary and very large files that the other checks skip: a deleted file counts by its old path, and a renamed file by its new path. A file that `paths.exclude` removes is not checked.
+
+- **Renames.** A renamed file counts by its new path. Its old path is seen only when the repository's git settings turn rename detection off (git then reports a rename as one deletion and one addition).
+- **Letter case.** Glob matching ignores letter case, so `src/Web/Page.ts` matches `src/web/**`.
+
+| Finding id | When | Message |
+|------------|------|---------|
+| `PrHygiene-OutOfScope` | A changed file is in no declared area and in no `alwaysInScope` glob. One finding for each file, with the file set, at most `maxFiles`. | This file is outside the declared scope (web, api). Add its area to the Scope section, or move the change to another pull request. |
+| `PrHygiene-ScopeUnknownArea` | A declared name is not an area of `templates.areas`. No file. At most 10 are reported. | The pull request's scope names 'payments', which is not an area of the policy (templates.areas). |
+| `PrHygiene-ScopeMissing` | `requireDeclared` is true, the policy defines areas, and the pull request declares no area at all. No file. | The pull request declares no scope. List the affected areas under 'Scope'. |
+
+The rule behind all three is `PrHygiene-Scope`. The area names in a message come from your policy, never from the pull request, and a declared name appears in a message only when it is a plain area name (letters, digits and hyphens, up to 40 characters); anything else, such as a link or a mention, is replaced by a fixed sentence. When no declared name is an area of the policy, only the unknown names are reported, because there is nothing to judge the files against.
+
+- **No areas, no check.** When the policy has no `templates.areas`, the check does not run, even with `requireDeclared: true`, and the row of the [Pre-merge checks](#pre-merge-checks) table shows `not run` with "The policy defines no areas."
+- **No declared scope.** A pull request that names no area gets no finding, because the check cannot guess its intent: the row shows `not run` with "The pull request declares no scope." Set `requireDeclared: true` to make that a finding.
+- **Limits.** The check reads at most the first 8,192 characters of the description, at most 100 names, and compares at most 5,000 files, within 5 seconds. Every out-of-scope file beyond `maxFiles` (1 to 100, default 10), every name beyond the limits and every issue that could not be read is counted under Analysis limits ([Troubleshooting](Troubleshooting#why-does-my-report-say-analysis-was-limited)); the check never fails because of a limit. Invisible characters are removed from the description and the issue text before anything is read.
+- **Reading the issue.** When `sources` includes `linkedIssue`, the check reads the issues through the same GitHub REST calls and limits as [Linked issue state](#linked-issue-state) (the first 5 issues, 10 seconds, 2 MB), even when `prHygiene.linkedIssue` is off. It needs no extra permission beyond the read access to issues that the linked issue check already uses.
+- **Inline markers do not apply.** A marker written in a changed file, such as `// eip-ignore-file: PrHygiene-Scope`, does not silence a scope finding. The pull request's author writes that file, and once it is merged the marker would hide the check for that file in every later pull request. Only a policy suppression applies, because the policy is read from the base commit (the branch the pull request merges into), not from the pull request.
+- **Cannot be dismissed.** `/eip dismiss` refuses a `PrHygiene-OutOfScope` finding, whatever its spelling in the command, because a dismissal would hide that a file is outside the scope and would carry over to later pull requests. The Review Host also ignores such a dismissal in the baseline decisions file. Fix the cause (name the area, or move the file), add the file to `alwaysInScope`, or use a policy suppression with an expiry ([Suppressions with expiry](#suppressions-with-expiry)). `/eip accept` still works ([EIP commands](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/eip-commands.md)).
+- **Gate.** The findings follow the rule's [mode](#modes) and `severity`: in `warning` mode they never block, and in `error` mode they block at any severity.
+- **What it does not catch.** The check trusts the names that the author declares: a pull request can name every area. It makes the declaration visible and checkable by a reviewer, but it does not judge whether the change is good. A file in a declared area can still be unrelated to the pull request.
+
+### Try a rule before you commit it
+
+`ReviewHost --dry-run-pr-hygiene <rule.yml> --title-file <file> --body-file <file>` tries the `prHygiene` rules of a policy file on a title and description that you saved in two text files, so that you can test a rule before you commit it. It prints the same "Pre-merge checks" table as a review run and the findings behind it, and it changes nothing: it makes no network call, runs no git command, reads no token and writes no file, and the rule file is left as it is.
+
+```bash
+printf '%s\n' 'Update export' > title.txt            # the pull request title, one line
+printf '%s\n' 'Tidies it.' > body.txt                # the pull request description
+ReviewHost --dry-run-pr-hygiene .github/eip/policy.yml --title-file title.txt --body-file body.txt
+```
+
+- **The rule file** is a YAML file with a `prHygiene` section, for example your policy file or a small file that holds only the rule you are writing. A rule counts when its `mode` is `warning` or `error`, or, without `mode`, its `enabled` is `true`. The command reads that one file: the EIP base policy and the organisation policy are not merged in, so a rule that an organisation policy locks is tried as the file writes it. If the file has no `templates` section, the template check has no template to judge by and says so, as a run does.
+- **Same checks as a run.** The title, description (length, required lines and, with a `templates` section in the file, the template sections), linked work item and the declared-area part of the scope check run through the same code as a review run. The description is cut to its first 8,192 characters and invisible characters are removed, as in a run, so the findings are the ones a run reports for the same text.
+- **Fail and warning.** The table is the table of a gating run: the file's `gate` section is read (`failThreshold`, `newFindingsOnly`) and `gate.advisoryOnly` is treated as `false`, so you see what the rule does once a repository gates on it. `plugins.PrHygiene.advisoryOnly` in the file is ignored too. A repository whose gate stays advisory never blocks a merge.
+- **Not run.** A dry run has no network and no git, so these parts are listed as `not run` with the reason, and never guessed:
+  - **Linked issue state:** reading an issue needs the GitHub API. The row says `not run` when the text closes an issue. A text that closes no issue is decided offline (`PrHygiene-LinkedIssueMissing`).
+  - **Changes in scope:** the list of changed files comes from git, so files are not compared with the declared areas. Names that the policy does not know, and a missing scope when `requireDeclared` is true, are reported. When the description declares no area and the text closes an issue, the areas may be in that issue, so the "declares no scope" finding is not raised.
+  - **The repository's own pull request template** (`templates.pullRequest.source: repo-file`): that file is read at the base commit with git. A template written in the `templates` section of the file (`source: policy`) is used.
+- **Exit codes.** 0: the dry run worked and no check fails. 1: refused, for a file that is missing, larger than 256 KB, a symbolic link (a shortcut to another file, which the command does not follow) or not a regular file, a title file that is empty or holds more than one line, a rule file that is not YAML or turns no rule on. 2: invalid arguments, with the usage text. 3: the dry run worked and at least one check fails, which means a review run that gates would block the merge. The numbers are also listed in the [policy commands table](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/review-host/README.md#policy-commands).
+- **No comment form.** A comment such as `/eip dry-run` is not available: it would run a rule written by any commenter inside a workflow that has write permissions.
+
+### Pre-merge checks
+
+When at least one `prHygiene` rule is on, `report.md`, and so the sticky comment, carries a collapsed "Pre-merge checks" table right after the report header. It has one row per enabled rule (`PR title`, `PR description`, `Linked work item`, `Linked issue state`, `Changes in scope`; a rule that is off, including `mode: off`, has no row) and three columns: Check, Result and Why. The rule findings still decide the gate; the table only presents them with the same test as the gate (`GateLogic.Blocks` in `review-host/src/ReviewHost.Core/GateLogic.cs`), adds no finding and is on by default.
+
+```yaml
+report:
+  preMergeChecks:
+    enabled: false   # default true
+```
+
+| Result | When |
+|--------|------|
+| `pass` | The rule ran and reported nothing, or a person [overrode the check](#override-a-check-for-one-pull-request) for this commit (the row then shows `pass (overridden)`). |
+| `fail` | A finding of the rule blocks the merge: it is not suppressed, it counts towards the gate (not advisory only), and either the rule is in `error` mode or the finding is not exempt under `gate.newFindingsOnly` and its severity is at or above `gate.failThreshold`. |
+| `warning` | The rule reported a problem that does not block the merge: the rule is in `warning` mode, the finding is below the threshold, the gate or the plugin is advisory only, or the finding is suppressed. |
+| `not run` | The rule is on but did not run: the run had no pull request title, or the PrHygiene check did not run (for example `plugins.PrHygiene.enabled: false`), failed or timed out. For `Linked issue state` also when the check raised no finding but at least one linked issue could not be read ([Linked issue state](#linked-issue-state)). For `Changes in scope` also when the policy defines no areas or the pull request declares no scope, and the check raised no finding ([Changes in scope](#changes-in-scope)). |
+
+- **Why.** One short, fixed sentence per row, chosen by finding id and the rule settings, for example `The description lacks 2 required lines, but it does not block the merge.` A description row with the [template-aware check](#template-aware-description-check) on says, for the template findings, `1 required section of the pull request template is empty` (or `2 required sections ... are empty`) and `1 required section of the pull request template still holds only its example text`, and, when it passes, that the description `fills in every required section of the pull request template beyond its example text`. It never repeats the pull request title, the description or a finding message, so no pull request text reaches the table. Every cell is still folded to one line, cut to 200 characters and escaped like the rest of the report.
+- **Summary.** The summary line counts the results, failures first, for example `Pre-merge checks (1 failed, 1 warning, 1 passed)`. It is the bold form that the fork comment publisher turns into plain bold text, so the comment on a fork pull request keeps the layout.
+- **Section and lock.** `report` replaces the whole base section, so a repository policy that sets only `report.annotations` keeps the table on, because the key defaults to on. A value that is not a boolean is reported as an Info `EIP-Config` finding and the table stays on.
+- **In `run-summary.json`.** Every run also writes the checks to `run-summary.json` as `PreMergeChecks`: each check's id (`title`, `description`, `linked-work-item`, `linked-issue`, `scope`), title, mode, result and Why sentence, including the checks that are off, whatever `report.preMergeChecks.enabled` says ([Pre-merge checks](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/artefact-schemas.md#pre-merge-checks)). A workflow that follows the review can read it instead of `report.md`.
+- **One check run per check.** `report.checkRuns.enabled: true` (default `false`) asks for one GitHub check run per pre-merge check, so a ruleset could require a single check. The Review Host only records the value as `PreMergeChecks.CheckRunsEnabled`; it creates no check run. The opt-in workflow `eip-check-runs.yml` creates them, from that record, when the caller also has its job with `checks: write` ([One check run per pre-merge check](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/cross-repo-consumption.md#one-check-run-per-pre-merge-check-eip-check-runsyml), [Require a single pre-merge check](Adoption-2-Enforce#require-a-single-pre-merge-check)). With the switch on and no caller job, nothing is made; with the job and the switch off, the job makes nothing. A value that is not a boolean is an Info `EIP-Config` finding and the key stays off.
+
+```yaml
+report:
+  checkRuns:
+    enabled: true   # default false; recorded in run-summary.json, and read by eip-check-runs.yml
+```
+
+### Override a check for one pull request
+
+Sometimes a rule is right in general and wrong for one pull request: a file is outside the declared scope on purpose, or a linked issue cannot exist. An **override** lets a person with authority say so, once, for one check, on one commit. The check's findings are then treated as suppressed, and the row of the [Pre-merge checks](#pre-merge-checks) table shows `pass (overridden)`. Overrides are off until the policy turns them on:
+
+```yaml
+prHygiene:
+  overrides:
+    enabled: false        # default false; true allows /eip override for this repository
+    checks: [scope]       # which checks can be overridden: any of title, description, linked-work-item, linked-issue, scope
+    allowedUsers: []      # GitHub logins that may override besides approvers and code owners; at most 20
+```
+
+A person comments on the pull request, naming the check, the commit they looked at (at least 12 hexadecimal characters of it, or all 40) and a reason of 10 to 300 characters:
+
+```text
+/eip override scope@1a2b3c4d5e6f The change to docs/ was agreed in the design review
+```
+
+- **Who may.** A person who has write access to the repository **and** is one of: someone whose newest review is an approval of the current head commit; a code owner of a changed file, by `CODEOWNERS` as it is at the base commit; or a login in `allowedUsers`. Never the person who opened the pull request. Write access is checked on top of the others because anybody can leave an approving review on a public repository.
+- **How code owners are read.** The way GitHub reads `CODEOWNERS`: the last rule that matches a file wins; a rule with no owner clears ownership; a pattern without a slash (`*.js`) matches at any depth; a directory (`docs/`) matches everything below it; `*` stays in one folder and `**` crosses folders; capital letters matter; and a name after an inline `#` comment is not an owner. If a line uses something GitHub does not support (a `!` negation, a `[ ]` range, a backslash) or an owner that is not `@user`, `@org/team` or an email, EIP cannot be sure who owns what, so nobody counts as a code owner and the other two routes still work.
+- **Teams in `CODEOWNERS`.** The run's own token cannot read who is in a team. A person who is a code owner only through a team can override only when the caller passes the optional `org-read-token` secret ([Cross-repo consumption](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/cross-repo-consumption.md)); without it the override is refused with `team-unresolved`.
+- **One commit only.** The override names a commit, and it counts only while that commit is still the head of the pull request. Any new push ends it: comment again with the new commit. The comment must not be edited after it is posted.
+- **Which checks.** Only the five pre-merge checks, and only the ones listed in `checks` and not in `mode: off`. Spelling does not matter (`Scope`, `SCOPE` and `linked_work_item` are read as the checks they look like), but a name that is not one of the five is refused. A secret finding, a finding of `Blocker` severity and an `EIP-Policy-Lock` finding (a repository policy that changes a setting the organisation policy locks, including under `lockViolation: block`) are **never** overridden: they are not among the five checks, and a check that has an active Blocker or secret finding keeps all its findings.
+- **Pull requests from forks.** Never. The override is recorded as refused with `fork`.
+- **Take it back.** `/eip override-clear <check>` from anyone with write access who did not open the pull request ends the override of that check on every commit (it needs no approval, so a withdrawn approval cannot bring a cleared override back). It counts even when the run cannot read that person's permission, because it only makes the run stricter.
+- **Never unattended.** A pull request with an override has merge risk `Moderate` at least (the reason `check-overridden`), so the [auto-merge recipe](Adoption-2-Enforce), which merges only at `Minimal` or `Low`, never merges it on its own: a person decided that the check may pass, and a person should look at the merge.
+- **Merge queue.** On a merge queue run EIP reads only the pull request number from the queue's branch name and judges the override against the head commit of that pull request, read from GitHub. The commit at the end of the branch name is the queue's own and is not the one you looked at.
+- **The reason** stays in the comment. It is not copied into the report, the table or the records, which hold only the person, the check, the commit and a link to the comment.
+
+The command itself does not start a review, because a review run is what decides. The override takes effect in the next review run of the same commit, which one of these starts:
+
+1. **Edit the title or the description** of the pull request, when the caller's workflow lists `edited` in its `pull_request` types (it does in [the workflow template](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/workflow-template.yml)).
+2. **Comment `/eip recheck`**, when the repository has added the opt-in [recheck workflow](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/eip-commands.md#run-the-review-again-with-eip-recheck).
+3. **Choose "Re-run all jobs"** on the review run in the Actions tab.
+
+The override applies only when the run itself checks the comment again: its author, the commit, that it was not edited, and a confirmation that the command workflow posts under `github-actions[bot]` after it accepted the comment. If the command workflow is not installed, the override is refused with `no-confirmation`. Every override, applied or refused, is listed in `run-summary.json` as `Overrides` ([Overrides](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/artefact-schemas.md#overrides)), and the merge risk line says "The scope check was overridden by rita-reviewer". If GitHub cannot be read, no override is applied and the limit is listed under Analysis limits, so a check in `error` mode keeps blocking.
+
+**Limits to know about.** The override is bound to the head commit and nothing else: an override of `title`, `description` or `linked-issue` stays in force after the pull request's title or description is edited, because an edit makes no new commit (remove it with `/eip override-clear` if the text changes). Only the person who opened the pull request is excluded, not the person who pushed the last commit, so an approver or code owner who also pushed to the branch can override. A pull request author who has write access can edit or delete someone else's `/eip override-clear` comment, which brings the override back; the edit shows in the comment's history. The run reads the comments, reviews and permissions within 30 seconds in all, reads the first 1,000 comments, oldest first (more than that and no override is applied, because a later clear may be unseen) and 500 reviews (more and no approval counts), judges the newest 5 override commands of each person and the newest 50 in all, and ignores a confirmation longer than 4,000 characters.
+
+**Residual risk.** Any other workflow of the repository that posts text a user wrote, using the run's own token, posts as `github-actions[bot]` too. Such a workflow could be used to forge the confirmation of a real override that the command workflow refused. It cannot create an override that no allowed person wrote, nor move one to another commit. Keep such workflows from echoing user text, and protect `.github/workflows/**` with a push ruleset. With `policy-source: head` the policy comes from the pull request, so its author could turn overrides on for it: keep `policy-source: base` (the default).
+
+| Refusal code | Meaning |
+|--------------|---------|
+| `not-approver`, `no-write-access`, `is-author`, `team-unresolved` | The person may not override. |
+| `not-overridable`, `check-off` | The check is not in `checks`, is not one of the five, has a Blocker or secret finding, or is off. |
+| `comments-capped` | The pull request has over 1,000 comments, so no override is applied. |
+| `bad-commit`, `stale-head` | The commit is not 12 to 40 hexadecimal characters, or is not the head any more. |
+| `edited`, `no-confirmation`, `fork`, `cleared` | The comment was edited, was not confirmed, comes from a fork, or was cleared. |
+
+## Merge risk
+
+The merge risk answers "how careful should the merge be?" in one word, for one commit. `report.md` and the sticky comment carry one line near the top: in `report.md` right after the header, above the pre-merge checks table; in the comment right after its first line (the risk badge, findings and gate). For example:
+
+> **Merge risk: Moderate** (a normal review is needed), for commit [`1a2b3c4`](https://github.com/acme-co/acme-orders-web/commit/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b). Why: 1. PR risk tier is Medium (score 64 of 100). 2. 2 active Major findings do not block the merge gate. 3. The PR description check gave a warning.
+
+The short commit SHA (the first 7 characters of the commit's 40-character hexadecimal id) links to the full commit, so nobody reads the level for a later push. It is the pull request head commit, or the merge group head commit in a merge queue run. The line shows at most 3 reasons; `run-summary.json` lists them all. The merge risk adds no finding and never changes the gate.
+
+### Levels
+
+The level is the highest that any rule gives. Each rule that applies adds its reason.
+
+| Level | Plain meaning | Rules that give it |
+|-------|---------------|--------------------|
+| Critical | Do not merge | An active secret finding; an active `Blocker` finding; an active `EIP-Policy-Lock` finding, which the run adds only when the organisation policy sets `lockViolation: block` and the repository policy changes a locked key ([What a violation causes](Organisation-policy#what-a-violation-causes)); a gating run that fails for a policy reason that is not a finding: the repository policy file was refused, the organisation policy could not be used, or a lock violation under `lockViolation: block` |
+| High | Merge only after a careful review | PR risk tier `High`; an active finding that blocks the gate; a pre-merge check that failed; a gate that fails for any other reason, so the level never says less than the gate |
+| Moderate | A normal review is needed | A pre-merge check that a person [overrode](#override-a-check-for-one-pull-request) (`check-overridden`); PR risk tier `Medium`; an active `Major` finding that does not block the gate; a pre-merge check that gave a warning for a finding that is not suppressed; a pre-merge check that is on but did not run, because it checked nothing |
+| Low | A light review is enough | Active `Minor` findings |
+| Minimal | Nothing found | None of the above: PR risk tier `Low` (or not measured), no active finding above `Info`, and every pre-merge check passed or is off |
+
+- **What does not count.** Suppressed and dismissed findings, AI findings (AI review is advisory only, so it never changes the level), `EIP-Config` notes about EIP's own setup, and the PR hygiene findings, which count through their row of the [pre-merge checks](#pre-merge-checks) instead. A row whose only findings are suppressed shows `warning` in the table but counts as a pass for the merge risk. Every other finding counts once, under the first of these that applies: secret, `Blocker`, policy lock, blocks the gate, `Major`, `Minor`.
+- **Blocks the gate.** The same test as the gate (`GateLogic.Blocks` in `review-host/src/ReviewHost.Core/GateLogic.cs`). Under an advisory gate (`gate.advisoryOnly: true`) nothing blocks, so those findings count by their severity instead.
+- **Where the tier comes from.** The [PR risk tier](#risk-thresholds-and-critical-paths) has two sources. With a risk score from 0 to 100 it is `High` from 85, `Medium` from 60 and `Low` below. Without a score it comes from the count of active PR risk findings: `High` from 4, `Medium` from 2 and `Low` below. The reason names the source: "PR risk tier is Medium (score 64 of 100)." or "PR risk tier is Medium (2 PR risk findings; no score)."
+- **A failed gate.** When `gate-passed` is `false`, the level is always `High` or `Critical`, never lower: a gate that fails for a policy reason gives `Critical` with the reason `gate-failed-policy`, which names the reason, and a failed gate that no other rule explains gives `High` with the reason `gate-failed`. A passing gate can still give `Critical`, for example a secret finding under an advisory gate.
+- **Merge queue runs.** A merge queue run (a `merge_group` event) carries no pull request title or description, so with any [PR hygiene](#pr-hygiene) rule on, its checks do not run and the level is at least `Moderate`.
+- **PR risk not measured.** When the PR risk check is off (`prRisk.enabled: false` or `plugins.PrRisk.enabled: false`), failed or timed out, the tier does not count and the line says "PR risk was not measured."
+- **Order of reasons.** Highest level first, then in the order of the table. Each reason is a fixed sentence with counts, never pull request text. The codes, such as `risk-tier-medium`, are listed in [Merge risk](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/artefact-schemas.md#merge-risk).
+- **Outputs and records.** The reusable workflow and the composite action expose the outputs `merge-risk` (one of the five levels) and `merge-risk-sha` (the 40-character commit SHA it covers); `run-summary.json` has `MergeRisk` and `dashboard-record.json` has `mergeRisk` ([Merge risk](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/artefact-schemas.md#merge-risk)). [Merge automatically only at low risk](Adoption-2-Enforce#merge-automatically-only-at-low-risk) uses the two outputs.
+- **Switch.** On by default. `false` leaves the line out, writes `MergeRisk: null` and `mergeRisk: null`, and leaves both outputs empty. A value that is not a boolean is an Info `EIP-Config` finding and the line stays on. `report` replaces the whole base section, and the key defaults to on, so a repository policy that sets only another `report` key keeps it on.
+
+```yaml
+report:
+  mergeRisk:
+    enabled: false   # default true
+```
+
+## Templates
+
+The `templates` section describes the pull request template and three issue forms that EIP can write into a repository, and names the areas of the code. An issue form is a YAML file that GitHub shows as a web form when someone opens an issue. EIP never pushes these files to the default branch: they reach a repository only through a pull request that a person merges.
+
+- **Write the files.** `ReviewHost --render-templates <dir>` writes them into `<dir>` at their paths in the repository: `.github/pull_request_template.md` and, with `issueForms.enabled: true`, `.github/ISSUE_TEMPLATE/bug.yml`, `feature.yml` and `chore.yml`. It reads the policy layers the way a review run does (see [review-host/README.md](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/review-host/README.md#write-the-pr-template-and-issue-forms)), makes no network call, and the same policy always gives the same bytes. With `pullRequest.path` the template can also go to `docs/pull_request_template.md` or `pull_request_template.md` in the repository root. Render into a new, empty folder and copy the whole folder into a branch, so a template at `docs/` or the root is copied too, then open a pull request:
+
+  ```bash
+  dir=$(mktemp -d)   # a new, empty folder for the rendered files
+  ReviewHost --render-templates "$dir"
+  cp -R "$dir"/. .   # every rendered file, wherever it goes in the repository
+  ```
+- **Each file says where it comes from.** The first line is a comment: "Written by EIP from the templates policy section. Change the policy, not this file."
+- **The description check reads them.** With `prHygiene.description.template.enabled: true`, the required sections of the effective template (these keys, or the repository's own file with `source: repo-file`) decide what a pull request description must fill in; see [Template-aware description check](#template-aware-description-check).
+- **A repository can override the templates** through its own policy (any key of `templates`, unless the organisation [locks it](Organisation-policy#templates-and-locks)), or with `source: repo-file`, which makes the repository's own file the definition (below).
+
+```yaml
+templates:
+  pullRequest:
+    source: policy                       # policy (default) or repo-file
+    path: .github/pull_request_template.md
+    sections:
+      - heading: Summary
+        required: true
+        hint: What does the change do, and why?        # written as an HTML comment, so it never counts as text
+      - heading: Testing
+        required: true
+        placeholder: Describe how you tested the change. # written as text under the heading
+      - heading: Checklist
+        required: false
+        checkboxes:
+          - No secrets or personal data in the diff
+  issueForms:
+    enabled: true                        # default false
+    directory: .github/ISSUE_TEMPLATE
+    forms: [bug, feature, chore]         # leave one out to not write it
+  areas:                                 # area name: the path globs of its files
+    web: ['src/web/**']
+    api: ['src/api/**']
+    docs: ['docs/**']
+```
+
+| Key | Meaning | Limits and default |
+|-----|---------|--------------------|
+| `pullRequest.source` | `policy`: EIP writes the template from these keys. `repo-file`: the repository's own file at `path` is the definition, and EIP never writes it | Default `policy` |
+| `pullRequest.path` | Where the template lives, relative to the repository root. Only the three places where GitHub reads a single pull request template are accepted: `.github/pull_request_template.md`, `docs/pull_request_template.md` or `pull_request_template.md` in the root. Letter case is ignored when the path is checked. EIP writes the template in the spelling of this list, so `.GITHUB/PULL_REQUEST_TEMPLATE.md` is written as `.github/pull_request_template.md`; with `source: repo-file` EIP reads the file at the spelling the policy gives, because git matches paths with letter case | Default `.github/pull_request_template.md`; see [Paths that are refused](#paths-that-are-refused) |
+| `pullRequest.sections` | The sections, in order. Each has a `heading` (written as `## <heading>`), `required` (default `true`), an optional `hint`, an optional `placeholder` and optional `checkboxes` | At most 20 sections; a heading at most 80 characters and used once; a hint or placeholder at most 300 characters on one line; at most 20 checkboxes of 200 characters. Default: Summary, Scope and Testing (required) and Checklist (optional) |
+| `issueForms.enabled` | Write the issue forms | Default `false` |
+| `issueForms.directory` | Where the forms go | Only `.github/ISSUE_TEMPLATE`, the folder where GitHub reads issue forms (letter case ignored, and EIP always writes this spelling); it is the default |
+| `issueForms.forms` | Which built-in forms | Any of `bug`, `feature`, `chore`; default all three |
+| `areas` | Area name to path globs, with the glob syntax of [custom rules](#custom-rules): `**` matches any number of folders, `*` and `?` stay inside one folder | At most 50 areas of 20 globs each; a name has 1 to 40 letters, digits and hyphens and starts with a letter or digit. `none` is not allowed, as a precaution: GitHub writes "None" into the issue body for a field nobody answered, so an area called none could not be told apart from no answer |
+
+**The pull request template.** For each section the file has its heading, then the hint as an HTML comment (`<!-- ... -->`, which GitHub hides and EIP never counts as text), the placeholder as plain text, and the checkboxes unticked (`- [ ] ...`). An optional section has the line `<!-- eip: optional -->` under its heading.
+
+**The issue forms.** Each form has its own text boxes, all required, and an **Affected areas** field built from `areas`: a drop-down list where more than one name can be picked, or a text box when no area is defined. GitHub writes a submitted form into the issue body with each field under a `### <label>` heading, so the areas can be read later from the `### Affected areas` section. GitHub enforces a required field (`validations.required: true`) only in public repositories; in a private or internal repository it is shown but can be left empty ([GitHub's issue forms syntax](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-githubs-form-schema) says "Only for public repositories").
+
+| Form | File | Fields |
+|------|------|--------|
+| Bug report | `bug.yml` | What happened; What you expected; Steps to reproduce; Affected areas |
+| Feature request | `feature.yml` | The problem; The proposed change; Affected areas |
+| Chore | `chore.yml` | What needs doing and why; Affected areas |
+
+EIP writes only these three names and never deletes another file in the directory.
+
+**The repository's own file (`source: repo-file`).** EIP does not write the template. It reads the file at the base commit of each pull request, the commit of the target branch that the pull request is compared with, by running `git show "$EIP_BASE_SHA:<path>"` in the checkout, never the copy the pull request changes. So a pull request is judged by the template it started from. Every level-2 heading (`## ...`) outside a code block is a required section, unless the first line under it is `<!-- eip: optional -->`; text under a heading that is not an HTML comment is its placeholder. `sections` is ignored. When the base commit has no file at `path`, or the file is larger than 512 KB, the run adds an Info `EIP-Config` note. The reusable workflow already fetches the base commit; a caller of the composite action needs it in the checkout ([Cross-repo consumption](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/cross-repo-consumption.md#the-base-commit-in-the-checkout)).
+
+### Paths that are refused
+
+`path` and `directory` come from the policy, and the policy can come from a pull request, so before EIP writes a file or runs `git show`, it checks them. A path is refused, with an Info `EIP-Config` note, when it:
+
+- is not one of the places GitHub reads the file: for `path`, `.github/pull_request_template.md`, `docs/pull_request_template.md` or `pull_request_template.md`; for `directory`, `.github/ISSUE_TEMPLATE` (letter case ignored in both; EIP writes the files in the spelling shown here, and reads a repository's own template at the policy's spelling);
+- holds a character outside ASCII (plain English letters, digits and punctuation) in `path` or `directory`, such as the long s (`ſ`), which could pass for a letter of one of those places;
+- has a `.git` segment (git's own data) or is under `.github/workflows/` (the workflows GitHub Actions runs), letter case ignored;
+- starts with `-`, so git could read it as an option;
+- contains `..`, which could lead outside the repository;
+- is absolute: it starts with `/` or `~`, or with a drive letter such as `C:`;
+- holds a backslash (`\`) anywhere;
+- is empty, starts or ends with white space, or is longer than 200 characters;
+- holds a control character or an invisible one (such as a zero-width space);
+- has an empty or `.` segment (`a//b`, `a/./b`) or ends with `/`. A leading `./` is allowed and removed.
+
+A refused `path` means the template is neither written nor read; a refused `directory` means no form is written. `ReviewHost --render-templates` checks the files again just before it writes them: each must be at one of those places, and no two may be the same file or one inside the other (letter case ignored), so the template can never overwrite a form or the forms folder.
+
+### Text that could change the template's structure
+
+A heading, hint, placeholder or checkbox that holds `<!--` or `-->` (the marks that open and close an HTML comment, which could hide the rest of the template) is left out with a note, and so is a placeholder that starts with `#` (a heading), a code fence (```` ``` ```` or `~~~`), `<` (which opens an HTML block such as `<pre>` or `<script>`) or a checkbox, with a bullet (`- [ ]`) or a number (`1. [ ]`). A placeholder that starts with `<`, such as `<describe the change>`, is refused because GitHub reads such a line as HTML and hides it; write the text without a leading `<`, for example "Describe the change". A section whose heading is left out is left out whole.
+
+Every other value that cannot be used (an unknown `source`, a repeated heading, an area name that is not allowed) is also an Info `EIP-Config` note, which never blocks a merge, and the value is left out or its default applies.
+
+### Template drift
+
+On every run, when the policy has a `templates` section, the Review Host compares each file that the section manages with the policy, as the file is at the base commit (read with `git show`, never the copy the pull request changes):
+
+- a file EIP writes (the pull request template with `source: policy`, and each issue form when `issueForms.enabled` is true) must equal what `ReviewHost --render-templates` writes, once line endings are made the same, trailing white space is removed from each line and blank lines are removed from the end;
+- the repository's own template (`source: repo-file`) only has to exist and have at least one required section.
+
+The result is `Templates` in `run-summary.json` and `templates` in `dashboard-record.json` ([Template drift](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/artefact-schemas.md#template-drift) has the fields). Each file gets one status, and the overall status is the first of `Unknown`, `Missing` and `Drifted` that any file has, otherwise `InSync`:
+
+| Status | Meaning |
+|--------|---------|
+| `InSync` | The file matches the policy. |
+| `Drifted` | The file differs from what the policy renders, or is over 512 KB; for the repository's own template, it has no required section. |
+| `Missing` | The file is not at the base commit. |
+| `Unknown` | The file could not be read, so the run cannot say. With the reason code `base-unavailable` the base commit is not in the checkout, and Analysis limits has one `Templates` entry that says so ([Why does my report say analysis was limited?](Troubleshooting#why-does-my-report-say-analysis-was-limited)). |
+| `NotUsed` | Overall only: the policy has no `templates` section, or every path in it was refused, so nothing is compared. |
+
+Two findings come with it. Both are Info, rule `Templates`, and never block a merge, whatever `gate.failThreshold` says:
+
+| Finding id | When | Message |
+|------------|------|---------|
+| `Templates-Drift` | A pull request changes a file EIP writes, matched in any letter case (GitHub reads `.github/PULL_REQUEST_TEMPLATE.md` as the template too). Not when the file is already `Missing` or `Drifted` at the base, because then the pull request is most likely adding or repairing it (the pull request that the templates-sync box opens, for example). The run does not compare the new content with the rendering, so a pull request that changes an already drifted file further also gets no finding; the file stays `Drifted` in the records and in the setup check of the dashboard issue until it matches the policy. Letter case is ignored for issue forms too, so on a repository that also has, say, `.github/ISSUE_TEMPLATE/Bug.yml` beside `bug.yml`, a change to `Bug.yml` gets the finding at `bug.yml`. Not on a merge queue run, and never for the repository's own template | This file is written by EIP from the templates policy section; change the policy instead, or set templates.pullRequest.source: repo-file. (For an issue form the end reads: or leave this form out of templates.issueForms.forms.) |
+| `Templates-Missing` | A file EIP writes is missing, on a run of the default branch only, at the missing path | The file .github/ISSUE_TEMPLATE/bug.yml, which the templates policy section manages, is missing. Tick "Write the PR template and issue forms" in the controls issue to add it, or, without a controls issue, run ReviewHost --render-templates and add the file through a pull request. |
+
+A run of the default branch is a run that is not for a pull request or a merge queue, on the branch that `EIP_DEFAULT_BRANCH` names. The reusable workflow sets that variable in its whole-tree baseline job (`publish-baseline`), whose base is the empty tree, so that run reads the files at the default branch's own commit instead. A workflow that runs the composite action itself on pushes to the default branch, instead of the reusable workflow, gets `Templates-Missing` only if it sets the environment variable `EIP_DEFAULT_BRANCH` to the name of the default branch on that job, for example `EIP_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}`. Without it no run counts as a default-branch run, so the finding never appears. A missing repository template gives the `EIP-Config` note above instead of `Templates-Missing`, because EIP does not write that file. The [EIP dashboard issue](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/dashboard-issue.md#setup-checks) shows the state of the files as the setup check "PR template and issue forms match the policy", and the box "Write the PR template and issue forms" of the [controls issue](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/dashboard-controls.md#write-the-pr-template-and-issue-forms) opens one pull request that adds or updates them. The box needs the `eip-version` input in the controls caller, and it never writes the repository's own template (`source: repo-file`). A repository that is already onboarded gets the files only through this box.
+
+### Layers of the templates section
+
+Without an organisation policy, a `templates` section in your file replaces the whole base section, like every section. With an organisation policy the layers merge key by key: `areas` is a map, so a repository can add an area to the organisation's list or change the globs of one area; `sections` is a list, so the higher layer replaces it whole. See [Templates and locks](Organisation-policy#templates-and-locks).
+
+## AI reviewer notes per path
+
+Give the advisory AI review guidance for parts of the repository. `ai.pathNotes` sits in the `ai` section, so set it in the same section as `ai.enabled` (a repository `ai` section replaces the whole base section):
+
+```yaml
+ai:
+  enabled: true
+  provider: azure-openai
+  model: gpt-4o
+  pathNotes:
+    - path: "src/api/**"
+      note: "Check input validation and authorisation on every endpoint."
+    - path: "**/*.sql"
+      note: "Flag queries built from strings; acme-orders-web uses parameterised queries only."
+```
+
+| Key | Meaning |
+|-----|---------|
+| `pathNotes[].path` | A path glob with the syntax of `customRules`: `**` matches any number of segments, `*` and `?` stay inside one segment, compared without regard to case. Required. |
+| `pathNotes[].note` | The guidance for the files the glob matches, at most 500 characters. Required. |
+
+How the notes reach the model:
+
+- **Only from the base commit.** The prompt presents the notes as maintainer guidance, so they are used only when the pull request cannot have written the repository policy: the policy source is `base` (the default of the reusable workflow and the composite action, which always set `EIP_POLICY_SOURCE`). With `head` or `head-fallback` the pull request wrote the policy. With no source or an unknown one (a local run or a custom pipeline) the notes are used only when there is no repository policy file or the file is outside both the checkout and `GITHUB_WORKSPACE`, by its path and by where every symbolic link on that path leads. In every other case the notes are not sent and the run adds one Info `EIP-Config` note that says why. A pull request therefore cannot add, change or remove the notes it is reviewed with. The other `ai` keys follow the policy source as described in [AI providers](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/ai-providers.md#where-to-set-these-keys). AI findings stay advisory either way.
+- **Only matching notes.** A note goes into the prompt only when its glob matches at least one changed file (after `paths.exclude`). A pull request that touches no matching file sends the prompt without notes.
+- **Limits.** The first 20 entries are read, a note longer than 500 characters or with a path longer than 200 characters is not used, and matching notes are taken in policy order while their text stays within 2,000 characters; a note that does not fit is left out and a shorter later one can still be taken. Notes left out by a limit add one Info `EIP-Config` note per run, which names the limits and never a note. An entry without a `path` or a `note` adds an Info `EIP-Config` note and is ignored.
+- **Guidance apart from the pull request.** The notes come first in the user message, between `<reviewer-guidance>` and `</reviewer-guidance>`, as `Note N (path <glob>)` and the note text only. Format characters (such as zero-width spaces) are removed from a note, full-width `＜` and `＞` count as `<` and `>`, and any spelling of the tags is then replaced, so a note cannot close the block early. The changed files each note matches follow the block in a separate section, labelled as data from the pull request, not guidance: at most 10 per note and then a count. Each name is redacted first and then reduced: cut to 200 characters, with every character other than letters, digits and `. _ / @ + ~ -` replaced with `_`. The pull request text and the diff come after that.
+- **Redaction.** The globs, the notes and the listed file names pass through the same secret patterns and PII redaction as the diff, counted in `Ai.Redactions.PathNotes`. Still keep secrets out of the policy.
+- **Prompt version.** A run with notes records `Ai.PromptVersion` `review-v1-notes.2`, and `Ai.PromptSha256` also covers the notes (their globs and text as written in the policy, not the file names), so a redaction timeout does not change it. A run without a used note records `review-v1` and the hash of that prompt; so does a run that governance refuses before any prompt is built. See [AI evaluation](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/ai-evaluation.md#prompt-versions).
+
+`ai.systemPromptOverrides` replaces the whole system prompt for a path prefix; `ai.pathNotes` keeps the built-in prompt and adds guidance for the files that match. See [Adoption stage 4](Adoption-4-AI-assisted#policy-to-switch-on) for the other `ai` keys.
+
+## Ingest scanner results
+
+Read SARIF from scanners you already run. The directory comes from `EIP_INGEST_DIR` and must be outside the checkout. See [Ingest scanner results](Ingest-scanner-results) for every key and recipes.
+
+```yaml
+ingest:
+  - name: deps
+    path: dependencies.sarif
+    advisory: true
+    scope: changed
+    severityMap: { error: Major, warning: Minor, note: Info }
+```
