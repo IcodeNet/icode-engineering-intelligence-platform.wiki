@@ -19,6 +19,7 @@ Why enterprises pick it: [Why EIP](https://github.com/IcodeNet/icode-engineering
 
 | Page | Use it to |
 |------|-----------|
+| [Install in your own company](https://github.com/IcodeNet/icode-engineering-intelligence-platform/blob/master/docs/install-for-another-company.md) | Choose between the public action and your own fork, and see what a fork must change |
 | [Adoption 1: Observe](Adoption-1-Observe) | Run EIP advisory-only on one repository, tune the rules and decide what to trust |
 | [Adoption 2: Enforce](Adoption-2-Enforce) | Turn on the gate in two steps and require the check |
 | [Adoption 3: Organisation](Adoption-3-Organisation) | Roll EIP out across many repositories with pinned versions and cross-boundary rules |
