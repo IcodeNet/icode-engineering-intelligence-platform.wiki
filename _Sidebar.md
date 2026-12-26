@@ -5,6 +5,7 @@
 - [Adoption 2: Enforce](Adoption-2-Enforce)
 - [Adoption 3: Organisation](Adoption-3-Organisation)
 - [Adoption 4: AI-assisted](Adoption-4-AI-assisted)
+- [Auto-fix eligibility](Auto-fix-eligibility)
 - [Choose your model provider](Choose-your-model-provider)
 - [Delivery metrics](Delivery-metrics)
 - [FAQ](FAQ)
